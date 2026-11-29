@@ -1,0 +1,106 @@
+The emulated board in this directory is built from these sources:
+
+  s16.c, s16.h, s16_bus.h, s16_internal.h, s16_port.h
+      After MAME's src/mame/sega/segas16b.cpp, 315_5195.cpp and
+      segaic16_m.cpp (license BSD-3-Clause, copyright-holders Aaron Giles):
+      the memory maps, the 315-5195 memory mapper, the ROM boards' chips
+      (the 315-5248 multiplier, the 315-5250 compare/timer), the interrupts,
+      the inputs and the stand-in for Wonder Boy III's undumped 8751
+      (wb3_i8751_sim). Written for this project, from pico-tmnt's core; GNU
+      General Public License v3.0 (see ../LICENSE).
+
+  s16_video.c
+      After MAME's src/mame/sega/segas16b_v.cpp, segaic16.cpp (the System
+      16B tilemaps and the palette) and sega16sp.cpp (the System 16B
+      sprites) (license BSD-3-Clause, copyright-holders Aaron Giles), and
+      MAME's resistor networks (src/emu/video/resnet.cpp, license
+      BSD-3-Clause, copyright-holders Couriersud). Written for this project;
+      GNU General Public License v3.0.
+
+  s16_sound.c, s16_load.c, s16_sets.c
+      After MAME's src/mame/sega/segas16b.cpp (license BSD-3-Clause,
+      copyright-holders Aaron Giles): the sound board, the ROM layouts, the
+      graphics decoding and the ROM sets. Written for this project; GNU
+      General Public License v3.0.
+
+  s16_mcu.c, s16_mcu.h
+      The 8751 wired as MAME's segas16b_state::system16b_i8751 (license
+      BSD-3-Clause, copyright-holders Aaron Giles). Written for this project;
+      GNU General Public License v3.0.
+
+  s16_input.c, s16_input.h
+      The controllers, from pico-salamander's sal_input.c (after pico-1943's
+      c1943_input.c); GNU General Public License v3.0.
+
+  romload.c
+      The ROM set loader of pico-tmnt (from pico-rastan, pico-contra,
+      pico-ddragon, pico-salamander, pico-1943, pico-galagino and
+      pico-mooncresta); GNU General Public License v3.0.
+
+  mcs51.c, mcs51.h
+      MAME's Intel MCS-51 core (src/devices/cpu/mcs51/i8051.cpp and
+      mcs51ops.cpp, license BSD-3-Clause, copyright-holders Steve Ellenoff,
+      Manuel Abadia, Couriersud) in plain C, the i8751 alone, with the
+      timers' cycles taken at once where that cannot differ and two skips
+      of the program's wait loops (idle_skip, loop_check).
+
+  fd1089.c, fd1089.h
+      MAME's FD1089A/FD1089B decryption (src/mame/sega/fd1089.cpp, license
+      BSD-3-Clause, copyright-holders Nicola Salmoria, Andreas Naive,
+      Charles MacDonald) in plain C; the tables by Charles MacDonald, the
+      algorithm by Nicola Salmoria, the LCG by Andreas Naive.
+
+  musashi/
+      Musashi, the 68000 core by Karl Stenerud (MIT licence, see the notice
+      at the top of musashi/m68kcpu.c), as pico-tmnt carries it (from
+      pico-rastan and pico-salamander): the jump table built at run time
+      replaced by tables made ahead of time (musashi/s16_m68k_dispatch.h,
+      by ../tools/m68k_dispatch.py), the bus error state, the FPU and the
+      MMU left out, and a polling loop detector (s16_m68k_spin_check in
+      m68kcpu.c) that spans several backward branches and, here, waits
+      longer at a branch where its check keeps failing.
+
+  z80.c, z80.h, z80.lst, z80_ops.h
+      MAME's Z80 core (src/devices/cpu/z80, license BSD-3-Clause,
+      copyright-holders Juergen Buchmueller, Andrei I. Holub) in plain C, as
+      pico-tmnt carries it (from pico-rastan, pico-ddragon, pico-salamander,
+      pico-1943, pico-galagino and pico-mooncresta); z80_ops.h is generated
+      from z80.lst by ../tools/z80gen.py, with pico-rastan's polling loop
+      detector (z80_spin_check; called from z80.lst's `jr` and, here, from
+      `jp` too).
+
+  ym2151.c, ym2151.h
+      MAME's src/devices/sound/ym2151.cpp as of MAME 0.229 (license
+      GPL-2.0-or-later, copyright-holders Jarek Burczynski, Ernesto Corvi) in
+      plain C, the samples made at the output rate; from pico-tmnt (from
+      pico-rastan, pico-contra, pico-ddragon and pico-salamander).
+
+  upd7759.c, upd7759.h
+      MAME's src/devices/sound/upd7759.cpp (license BSD-3-Clause,
+      copyright-holders Juergen Buchmueller, Mike Balfour, Howie Cohen,
+      Olivier Galibert, Aaron Giles) in plain C, from pico-tmnt, with MAME's
+      slave mode added (the System 16B sound CPU feeds the chip its data).
+
+The BSD-3-Clause licence of the MAME sources:
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions are met:
+  1. Redistributions of source code must retain the above copyright notice,
+     this list of conditions and the following disclaimer.
+  2. Redistributions in binary form must reproduce the above copyright notice,
+     this list of conditions and the following disclaimer in the documentation
+     and/or other materials provided with the distribution.
+  3. Neither the name of the copyright holder nor the names of its
+     contributors may be used to endorse or promote products derived from this
+     software without specific prior written permission.
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+  AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+  IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+  ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+  LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+  CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+  SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+  INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+  CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+  ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+  POSSIBILITY OF SUCH DAMAGE.
