@@ -115,6 +115,8 @@ add_executable(${projectname}
     ${S16_M68K_SRC}
     DefaultSS444.c
     DefaultSS555.c
+    carousel_art.c
+    pico_shared/carousel.cpp
 )
 
 # Only inflate and crc32 are used; everything else in miniz is compiled out.

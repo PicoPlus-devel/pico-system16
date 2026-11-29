@@ -1,0 +1,12 @@
+# The pictures of the game carousel, one line per set in the order of
+# s16_sets (s16/s16.h): the title screen of each game, from the frames
+# tools/carousel_frames.sh takes. The frame is the 320x240 canvas with the
+# 320x224 picture in its middle (rows 8-231).
+#
+# name     frame                      x0  y0   x1   y1  [vertical]
+goldnaxe   goldnaxe/frame_00780.ppm    0   8  320  232
+aurail     aurail/frame_00300.ppm      0   8  320  232
+altbeast   altbeast/frame_00300.ppm    0   8  320  232
+wb3        wb3/frame_00300.ppm         0   8  320  232
+ddux       ddux/frame_03300.ppm        0   8  320  232
+sdi        sdi/frame_00720.ppm         0   8  320  232

@@ -33,7 +33,7 @@ The emulator can also be started from [pico-bootLoader](https://github.com/PicoP
 1. **Flash the emulator.** Download the `.uf2` for your board from the [Releases](https://github.com/PicoPlus-devel/pico-system16/releases) page; the table under [Supported hardware](#supported-hardware) gives the file name for each board. Hold BOOTSEL, connect the board over USB, and copy the `.uf2` onto the `RP2350` drive that appears.
 2. **Prepare the SD card.** Format a microSD card as FAT32 (recommended) or exFAT. The board creates the folders `/roms/arcade/GOLDNAXE`, `AURAIL`, `ALTBEAST`, `WB3`, `DDUX` and `SDI` the first time it starts with the card inserted, and shows which files are missing.
 3. **Copy the ROM sets.** Copy MAME's `goldnaxe.zip`, `aurail.zip`, `altbeast.zip`, `wb3.zip`, `ddux.zip` and `sdi.zip` into the folder of the same game, with a card reader or through [USB drive mode](#usb-drive-mode) from the screen that reports the missing files. One game is enough. The ROM sets are not part of this project, and holding the rights to them is the user's responsibility; [Game data](#game-data) describes which versions are accepted and how the files are recognised.
-4. **Play.** Insert the card and power on the board. With more than one game on the card, a menu offers them; with one, it starts. Press **SELECT** to insert a coin and **START** to start a game.
+4. **Play.** Insert the card and power on the board. With more than one game on the card, a carousel offers them (see [Choosing a game](#choosing-a-game)); with one, it starts. Press **SELECT** to insert a coin and **START** to start a game.
 
 ***
 
@@ -163,7 +163,9 @@ There are no save files: the games have no save states, and high scores are not 
 
 ## Choosing a game
 
-With more than one set on the card, the board starts with a menu of the games found. **UP** and **DOWN** select a game, **A** or **START** starts it. Without input, the game selected starts after ten seconds; the menu opens on the game played last. While a game runs, *Quit game* in the settings menu returns to this menu. With one set on the card, that game starts at once.
+With more than one set on the card, the board starts with a carousel of the games found: the title screen of each game, with its name and version to the right of it. The selected game is shown in colour in the middle of the screen, the games before and after it in grey above and below. **UP** and **DOWN** move one game, **LEFT** and **RIGHT** three, and the list wraps around; **A** or **START** starts the selected game. Without input, the selected game starts after ten seconds; the carousel opens on the game played last. While a game runs, *Quit game* in the settings menu returns to the carousel. With one set on the card, that game starts at once.
+
+When pico-bootLoader's attract mode starts the emulator, the carousel runs on to a randomly chosen game, which blinks and then starts. Any button stops the carousel on the game in the middle.
 
 ***
 
@@ -273,7 +275,7 @@ cd /path/to/Musashi && gcc -o m68kmake m68kmake.c && ./m68kmake . m68k_in.c && c
 tools/m68k_dispatch.py /path/to/Musashi/m68kops.c s16/musashi --hot s16/musashi/hot_handlers.txt
 ```
 
-The built-in screensaver image (`DefaultSS444.c`, `DefaultSS555.c`) is made from Golden Axe's title screen by `tools/mkdefaultss.py`, the screenshots of this README by `tools/screenshots.sh`, and the menu artwork of pico-bootLoader by `tools/mkartwork.py` from the frames of `tools/capture_footage.sh`; all take the pictures from your own ROM sets through the host harness. `tools/mkupdateall.py` writes the sets into pico-bootLoader's `updateAll/updateAll.json` from the ROM table, `s16/s16_sets.c`.
+The built-in screensaver image (`DefaultSS444.c`, `DefaultSS555.c`) is made from Golden Axe's title screen by `tools/mkdefaultss.py`, the screenshots of this README by `tools/screenshots.sh`, and the menu artwork of pico-bootLoader by `tools/mkartwork.py` from the frames of `tools/capture_footage.sh`; all take the pictures from your own ROM sets through the host harness. The pictures of the game carousel (`carousel_art.c`) are made from each game's title screen by `tools/carousel_frames.sh` with pico_shared's `tools/mkcarousel.py`, also from your own ROM sets. `tools/mkupdateall.py` writes the sets into pico-bootLoader's `updateAll/updateAll.json` from the ROM table, `s16/s16_sets.c`.
 
 ### Host test harness
 
