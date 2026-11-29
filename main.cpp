@@ -46,6 +46,8 @@
 // its menu.
 FRENS_ATTRACT_DIRS_PSRAM("/roms/arcade/GOLDNAXE|/roms/arcade/AURAIL|/roms/arcade/ALTBEAST|/roms/arcade/WB3|/roms/arcade/DDUX|/roms/arcade/SDI");
 #include "FrensFonts.h"
+#include "carousel.h"
+#include "carousel_art.h"
 #include "gamepad.h"
 #include "menu.h"
 #include "menu_settings.h"
@@ -353,10 +355,6 @@ static void drawFailedScreen(int set, const char *why)
 // ---------------------------------------------------------------------------
 // The set menu, when both sets are on the card (from pico-salamander).
 // ---------------------------------------------------------------------------
-static int chooserSel = 0;
-static int chooserIdle = 0;
-static bool chooserDrawn = false;
-static uint32_t chooserPrev = ~0u; // last frame's buttons: held ones do not count
 
 static int readLastSet()
 {
@@ -395,30 +393,37 @@ static void writeLastSet(int set)
     Frens::f_free(fil);
 }
 
-static void drawChooser()
+// The set menu is pico_shared's game carousel: the title screen of each set
+// (carousel_art.c, from tools/carousel_frames.sh and pico_shared/tools/
+// mkcarousel.py) with its title and version.
+static const uint16_t *const carouselPics[] = {CAROUSEL_ART_TABLE(CAROUSEL_PIC)};
+static_assert(sizeof(carouselPics) / sizeof(carouselPics[0]) == S16_SET_COUNT, "a picture per set");
+
+static bool carouselListed(int s) { return available[s] >= 0; }
+static const uint16_t *carouselPicture(int s) { return carouselPics[s]; }
+static const char *carouselTitle(int s) { return s16_sets[s].title; }
+static const char *carouselSubtitle(int s) { return s16_sets[s].variant_name[available[s]]; }
+
+static const CarouselPort carousel = {"picoSystem16", S16_SET_COUNT, CHOOSER_TIMEOUT_FRAMES, carouselListed,
+                                      carouselPicture, carouselTitle, carouselSubtitle, fbLine};
+
+// The pad as the carousel's buttons
+static uint32_t carouselButtons(uint32_t p)
 {
-    char buf[48];
-    if (!chooserDrawn)
-    {
-        screenClear(SCR_BG);
-        screenText(-1, 4, "picoSystem16", SCR_HI, SCR_BG);
-        screenText(-1, 22, "UP/DOWN chooses, A or START plays", SCR_FG, SCR_BG);
-        chooserDrawn = true;
-    }
-    int row = 8;
-    for (int s = 0; s < S16_SET_COUNT; s++)
-    {
-        if (available[s] < 0)
-            continue;
-        const bool sel = (s == chooserSel);
-        snprintf(buf, sizeof(buf), "%c %s (%s)", sel ? '>' : ' ', s16_sets[s].title,
-                 s16_sets[s].variant_name[available[s]]);
-        screenText(2, row, buf, sel ? SCR_FILE : SCR_FG, SCR_BG);
-        row += 2;
-    }
-    const int left = (CHOOSER_TIMEOUT_FRAMES - chooserIdle + 59) / 60;
-    snprintf(buf, sizeof(buf), "Starts in %2d s", left);
-    screenText(-1, 24, buf, SCR_FG, SCR_BG);
+    uint32_t b = 0;
+    if (p & S16_PAD_UP)
+        b |= CAROUSEL_UP;
+    if (p & S16_PAD_DOWN)
+        b |= CAROUSEL_DOWN;
+    if (p & S16_PAD_LEFT)
+        b |= CAROUSEL_LEFT;
+    if (p & S16_PAD_RIGHT)
+        b |= CAROUSEL_RIGHT;
+    if (p & (S16_PAD_A | S16_PAD_START))
+        b |= CAROUSEL_PLAY;
+    if (p & ~(uint32_t)(S16_PAD_UP | S16_PAD_DOWN | S16_PAD_LEFT | S16_PAD_RIGHT | S16_PAD_A | S16_PAD_START))
+        b |= CAROUSEL_OTHER;
+    return b;
 }
 
 // ---------------------------------------------------------------------------
@@ -573,7 +578,12 @@ static const s16_dip_t *dips = nullptr;
 static int ndips = 0;
 static uint8_t dipPorts[S16_DIP_PORTS];
 static bool dipsChanged = false;
-static MenuEmulatorOption dipOptions[MENU_MAX_EMULATOR_OPTIONS];
+// The rows a set can have, eight: dipGets/dipSets below. pico_shared's menu
+// takes up to MENU_MAX_EMULATOR_OPTIONS; the array is not that long, which
+// would only cost SRAM.
+#define DIP_ROWS 8
+static_assert(DIP_ROWS <= MENU_MAX_EMULATOR_OPTIONS, "the settings menu shows every row");
+static MenuEmulatorOption dipOptions[DIP_ROWS];
 
 // What the file holds per variant of the set; have[v]: it holds variant v.
 static void readDipFile(int set, uint8_t ports[][S16_DIP_PORTS], bool *have)
@@ -677,10 +687,10 @@ static void dipSet(int choice)
         saveDips();
 }
 
-static int (*const dipGets[MENU_MAX_EMULATOR_OPTIONS])(void) = {
+static int (*const dipGets[DIP_ROWS])(void) = {
     dipGet<0>, dipGet<1>, dipGet<2>, dipGet<3>, dipGet<4>, dipGet<5>, dipGet<6>, dipGet<7>,
 };
-static void (*const dipSets[MENU_MAX_EMULATOR_OPTIONS])(int) = {
+static void (*const dipSets[DIP_ROWS])(int) = {
     dipSet<0>, dipSet<1>, dipSet<2>, dipSet<3>, dipSet<4>, dipSet<5>, dipSet<6>, dipSet<7>,
 };
 
@@ -767,15 +777,14 @@ static void enterChooser()
 {
     running = -1;
     menuSetEmulatorOptions(nullptr, 0); // the DIP switches are those of a running set
-    chooserIdle = 0;
-    chooserDrawn = false;
-    chooserPrev = ~0u;
-    chooserSel = readLastSet();
-    if (available[chooserSel] < 0)
+    int sel = readLastSet();
+    if (available[sel] < 0)
         for (int s = 0; s < S16_SET_COUNT; s++)
             if (available[s] >= 0)
-                chooserSel = s;
+                sel = s;
     s16_pads_reset(&pads);
+    screenClear(SCR_BG);
+    carouselBegin(carousel, sel);
     state = State::Chooser;
 }
 
@@ -797,7 +806,8 @@ static void enterSets()
     else
     {
 #if FRENS_ATTRACT_APP
-        // pico-bootLoader attract mode: a random set at once, no chooser
+        // pico-bootLoader attract mode: a random set, which the carousel
+        // runs to before it starts
         if (Frens::attractActive())
         {
             int pick = (int)(get_rand_32() % (uint32_t)navailable);
@@ -805,7 +815,8 @@ static void enterSets()
                 if (available[s] >= 0 && pick-- == 0)
                 {
                     printf("Attract mode: set %d\n", s);
-                    startSet(s);
+                    enterChooser();
+                    carouselAttract(carousel, s);
                     return;
                 }
         }
@@ -1527,6 +1538,8 @@ static void processPerFrame()
     paceFrame(false);
 
     presentFrame(); // and, after its second band, the sound of an earlier frame
+    if (state == State::Chooser)
+        carouselRender(carousel); // ahead of the scan-out
 
     Frens::pollHeadPhoneJack();
 
@@ -1601,7 +1614,7 @@ static void processPerFrame()
         }
         else if (state == State::Chooser)
         {
-            chooserDrawn = false;
+            carouselRedraw();
         }
         else if (state == State::Failed)
         {
@@ -1672,26 +1685,10 @@ static void processPerFrame()
         memset(audioBuf, 0, sizeof(audioBuf));
         if (!soundOnCore1)
             audioPending = true;
-        const uint32_t pushed = p1 & ~chooserPrev;
-        chooserPrev = p1;
-        if (p1)
-            chooserIdle = 0;
-        if (pushed & (S16_PAD_UP | S16_PAD_DOWN))
+        const int set = carouselFrame(carousel, carouselButtons(p1));
+        if (set >= 0)
         {
-            const int dir = (pushed & S16_PAD_UP) ? -1 : 1;
-            int s = chooserSel;
-            for (int k = 0; k < S16_SET_COUNT; k++)
-            {
-                s = (s + dir + S16_SET_COUNT) % S16_SET_COUNT;
-                if (available[s] >= 0)
-                    break;
-            }
-            chooserSel = s;
-        }
-        drawChooser();
-        if ((pushed & (S16_PAD_A | S16_PAD_START)) || ++chooserIdle >= CHOOSER_TIMEOUT_FRAMES)
-        {
-            startSet(chooserSel);
+            startSet(set);
             bordersValid = false;
             paceFrame(true);
         }

@@ -17,7 +17,7 @@ An emulator of six arcade games of Sega's System 16B board, Golden Axe, Aurail, 
 
 - First release: *Golden Axe*, *Aurail*, *Altered Beast*, *Wonder Boy III: Monster Lair*, *Dynamite Dux* and *SDI*, from MAME's ROM sets, with sound and voices.
 - Two players, each with a controller. In *SDI* the d-pad moves the ship, and with B held it moves the aim.
-- With more than one game on the SD card, a menu at start-up offers them.
+- With more than one game on the SD card, a carousel at start-up shows them, with the title screen of each game. In pico-bootLoader's attract mode it runs on to the game that is about to start.
 - The DIP switches can be changed in the settings menu. Saving a change restarts the game.
 - The games also run from [pico-bootLoader](https://github.com/PicoPlus-devel/pico-bootLoader), including its attract mode.
 
