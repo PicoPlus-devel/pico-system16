@@ -32,6 +32,8 @@
  *                  F (outdir/ram_F_*.bin)
  *   --dsw1 N       the DIP switches of DSW1, instead of the set's default
  *   --dsw2 N, --dsw3 N  the same for DSW2 and DSW3 (N in decimal or 0x hex)
+ *   --store        run from a copy made by the flash store (s16_store.c) in a
+ *                  flash of its own, as a board without PSRAM does
  *   --hash FILE    write, per frame, a CRC32 of the 68000's RAM and the video
  *                  RAM, for comparing two builds of the core
  *
@@ -71,6 +73,7 @@
 #include "s16.h"
 #include "s16_input.h"
 #include "s16_internal.h" /* --dumpram, --hash */
+#include "s16_store.h"    /* --store */
 #include "miniz.h"
 #if HOST_SDL
 #include "host_sdl.h"
@@ -406,6 +409,17 @@ static int set_by_name(const char *s)
     return -1;
 }
 
+/* --store: the flash, memory */
+static void store_erase(void *ctx, uint32_t ofs, uint32_t len)
+{
+    memset((uint8_t *)ctx + ofs, 0xff, len);
+}
+
+static void store_program(void *ctx, uint32_t ofs, const uint8_t *data, uint32_t len)
+{
+    memcpy((uint8_t *)ctx + ofs, data, len);
+}
+
 /* --- main ---------------------------------------------------------------- */
 
 int main(int argc, char **argv)
@@ -437,6 +451,7 @@ int main(int argc, char **argv)
     int dsw[S16_DIP_PORTS] = {-1, -1};
     const char *profile_path = NULL;
     const char *video_path = NULL, *wav_path = NULL, *hash_path = NULL;
+    int use_store = 0; /* --store */
     int key_at[MAX_KEYS], nkeys = 0;
     uint32_t key_mask[MAX_KEYS];
     for (; a < argc; a++)
@@ -492,6 +507,8 @@ int main(int argc, char **argv)
             profile_from = atoi(argv[++a]);
         else if (!strcmp(argv[a], "--hash") && a + 1 < argc)
             hash_path = argv[++a];
+        else if (!strcmp(argv[a], "--store"))
+            use_store = 1;
         else if (!strcmp(argv[a], "--only") && a + 1 < argc)
         {
             a++;
@@ -615,6 +632,36 @@ int main(int argc, char **argv)
         return 2;
     }
     const double t_load = now_s() - t0;
+    if (use_store)
+    {
+        /* the same set copied by the flash store into a flash of its own, and
+         * run from there: the board without PSRAM */
+        uint8_t *flash = malloc(16u << 20);
+        memset(flash, 0xff, 16u << 20);
+        s16_flash_t fl;
+        memset(&fl, 0, sizeof(fl));
+        fl.base = flash;
+        fl.room = 16u << 20;
+        fl.ctx = flash;
+        fl.erase = store_erase;
+        fl.program = store_program;
+        s16_store_mem_t mem;
+        mem.window = malloc(S16_STORE_WINDOW);
+        mem.key = malloc(S16_KEY_BYTES);
+        mem.locs = malloc(sizeof(s16_locs_t));
+        mem.stream.dict = malloc(S16_STREAM_DICT);
+        mem.stream.state = malloc(S16_STREAM_STATE);
+        mem.stream.chunk = malloc(S16_STREAM_CHUNK);
+        mem.stream.bytes = 0;
+        const int r = s16_store_write(&fl, (s16_set_id_t)set, variant, &io, dir, &mem);
+        if (r != S16_STORE_OK)
+        {
+            printf("%s (%s): the flash store's copy failed (%d)\n", si->title, si->variant_set[variant], r);
+            return 2;
+        }
+        s16_store_parts(&fl, (s16_set_id_t)set, variant, parts, part_sizes);
+        printf("running from the flash store's copy (%u KB)\n", s16_store_need((s16_set_id_t)set, variant) / 1024);
+    }
     t0 = now_s();
     rom_lo = parts[S16_P_MAIN];
     rom_hi = parts[S16_P_MAIN] + part_sizes[S16_P_MAIN];

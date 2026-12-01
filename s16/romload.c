@@ -36,6 +36,7 @@ typedef struct
     s16_files_t want; /* the files asked for */
     dest_fn dest;       /* NULL: probe */
     void *arg;
+    s16_locs_t *locs; /* a probe that notes where each file is (s16_locate) */
 } job_t;
 
 #define BIT(i) ((s16_files_t)1 << (i))
@@ -130,6 +131,32 @@ static int ends_with_ci(const char *s, const char *suffix)
 static int equals_ci(const char *a, const char *b)
 {
     return strlen(a) == strlen(b) && ends_with_ci(a, b);
+}
+
+/* Notes where file idx is (s16_locate): its path once in the pool. */
+static void note(s16_locs_t *l, int idx, const char *path, int loose, uint8_t method, uint32_t lfh_ofs,
+                 uint32_t comp_size)
+{
+    int at = -1;
+    for (uint32_t o = 0; o < l->pool_used; o += (uint32_t)strlen(l->pool + o) + 1)
+        if (!strcmp(l->pool + o, path))
+        {
+            at = (int)o;
+            break;
+        }
+    const size_t n = strlen(path) + 1;
+    if (at < 0 && l->pool_used + n <= sizeof(l->pool))
+    {
+        at = l->pool_used;
+        memcpy(l->pool + at, path, n);
+        l->pool_used = (uint16_t)(l->pool_used + n);
+    }
+    s16_loc_t *f = &l->file[idx];
+    f->path = (int16_t)at; /* -1 when the pool is full: the file cannot be streamed */
+    f->loose = (uint8_t)loose;
+    f->method = method;
+    f->lfh_ofs = lfh_ofs;
+    f->comp_size = comp_size;
 }
 
 /* ---------------------------------------------------------------------------
@@ -246,6 +273,8 @@ static s16_files_t load_zip(const job_t *j, const s16_io_t *io, const char *path
         if (!j->dest)
         {
             found |= BIT(idx); /* probe: the directory's CRC is enough */
+            if (j->locs)
+                note(j->locs, idx, path, 0, (uint8_t)method, lfh_ofs, comp_size);
             continue;
         }
         uint8_t *dst = j->dest(j->arg, idx);
@@ -275,6 +304,8 @@ static s16_files_t load_loose(const job_t *j, const s16_io_t *io, const char *pa
         if (idx >= 0 && !j->dest)
         {
             found |= BIT(idx);
+            if (j->locs)
+                note(j->locs, idx, path, 1, 0, 0, size);
         }
         else if (idx >= 0)
         {
@@ -426,13 +457,137 @@ static s16_files_t run(const job_t *j, const s16_io_t *io, const char *dir)
 s16_files_t s16_probe(s16_set_id_t set, const s16_io_t *io, const char *dir)
 {
     const s16_set_info_t *s = &s16_sets[set];
-    job_t j = {s, (s->nfiles >= 64) ? ~(s16_files_t)0 : (BIT(s->nfiles) - 1), NULL, NULL};
+    job_t j = {s, (s->nfiles >= 64) ? ~(s16_files_t)0 : (BIT(s->nfiles) - 1), NULL, NULL, NULL};
     return run(&j, io, dir);
 }
 
 s16_files_t s16_load_files(s16_set_id_t set, s16_files_t want, const s16_io_t *io, const char *dir,
                                uint8_t *(*dest)(void *arg, int i), void *arg)
 {
-    job_t j = {&s16_sets[set], want, dest, arg};
+    job_t j = {&s16_sets[set], want, dest, arg, NULL};
     return run(&j, io, dir);
+}
+
+s16_files_t s16_locate(s16_set_id_t set, s16_files_t want, const s16_io_t *io, const char *dir, s16_locs_t *locs)
+{
+    memset(locs, 0, sizeof(*locs));
+    for (int i = 0; i < 64; i++)
+        locs->file[i].path = -1;
+    job_t j = {&s16_sets[set], want, NULL, NULL, locs};
+    return run(&j, io, dir);
+}
+
+/* ---------------------------------------------------------------------------
+ * Streaming a file again (the flash store), after pico-cps1's zip_stream: a
+ * piece at a time through the caller's buffers, a deflated entry through a
+ * window of S16_STREAM_DICT bytes, so that no file is ever held whole. A
+ * stream may stop early (until): what is past it is not needed, nor read.
+ * ------------------------------------------------------------------------ */
+_Static_assert(sizeof(tinfl_decompressor) <= S16_STREAM_STATE, "S16_STREAM_STATE holds the inflate state");
+_Static_assert(S16_STREAM_DICT == TINFL_LZ_DICT_SIZE, "the inflate window");
+_Static_assert(S16_STREAM_CHUNK == CHUNK, "the read buffer");
+
+int s16_stream_file(s16_set_id_t set, int i, const s16_io_t *io, const s16_locs_t *locs, s16_stream_t *st,
+                    uint32_t until, s16_put_fn put, void *arg)
+{
+    const s16_romfile_t *f = &s16_sets[set].files[i];
+    const s16_loc_t *l = &locs->file[i];
+    if (l->path < 0)
+        return 0;
+    if (until > f->size)
+        until = f->size;
+    const int whole = until == f->size;
+    void *fh = io->open(io->ctx, locs->pool + l->path);
+    if (!fh)
+        return 0;
+    uint32_t data_ofs = 0;
+    int stored = 1;
+    if (!l->loose)
+    {
+        uint8_t lfh[30];
+        if (io->read_at(io->ctx, fh, l->lfh_ofs, lfh, sizeof(lfh)) != (int)sizeof(lfh) || le32(lfh) != ZIP_LFH_SIG)
+        {
+            io->close(io->ctx, fh);
+            return 0;
+        }
+        data_ofs = l->lfh_ofs + 30 + le16(lfh + 26) + le16(lfh + 28);
+        if (l->method == 8)
+            stored = 0;
+        else if (l->method != 0 || l->comp_size != f->size)
+        {
+            io->close(io->ctx, fh);
+            return 0;
+        }
+    }
+    mz_ulong c = MZ_CRC32_INIT;
+    uint8_t *const in = st->chunk;
+    int ok = 0;
+    if (stored)
+    {
+        uint32_t ofs = 0;
+        while (ofs < until)
+        {
+            const uint32_t n = until - ofs < CHUNK ? until - ofs : CHUNK;
+            if (io->read_at(io->ctx, fh, data_ofs + ofs, in, n) != (int)n)
+                break;
+            if (whole)
+                c = mz_crc32(c, in, n);
+            put(arg, i, ofs, in, n);
+            ofs += n;
+        }
+        ok = ofs == until;
+        st->bytes += ofs;
+    }
+    else
+    {
+        uint8_t *const dict = st->dict;
+        tinfl_decompressor *d = (tinfl_decompressor *)st->state;
+        tinfl_init(d);
+        const uint32_t comp_size = l->comp_size;
+        uint32_t in_ofs = 0, in_len = 0, in_pos = 0, out_pos = 0;
+        size_t dict_ofs = 0;
+        for (;;)
+        {
+            if (in_pos == in_len && in_ofs < comp_size)
+            {
+                in_len = comp_size - in_ofs < CHUNK ? comp_size - in_ofs : CHUNK;
+                if (io->read_at(io->ctx, fh, data_ofs + in_ofs, in, in_len) != (int)in_len)
+                    break;
+                in_ofs += in_len;
+                in_pos = 0;
+            }
+            size_t in_sz = in_len - in_pos, out_sz = TINFL_LZ_DICT_SIZE - dict_ofs;
+            const int more = in_ofs < comp_size ? TINFL_FLAG_HAS_MORE_INPUT : 0;
+            const tinfl_status ts = tinfl_decompress(d, in + in_pos, &in_sz, dict, dict + dict_ofs, &out_sz, more);
+            in_pos += (uint32_t)in_sz;
+            if (out_sz)
+            {
+                if (out_pos + out_sz > f->size)
+                    break;
+                uint32_t n = (uint32_t)out_sz;
+                if (out_pos + n > until)
+                    n = until - out_pos;
+                if (whole)
+                    c = mz_crc32(c, dict + dict_ofs, n);
+                put(arg, i, out_pos, dict + dict_ofs, n);
+                out_pos += (uint32_t)out_sz;
+                st->bytes += n;
+                if (!whole && out_pos >= until)
+                {
+                    ok = 1; /* the rest is not needed */
+                    break;
+                }
+            }
+            dict_ofs = (dict_ofs + out_sz) & (TINFL_LZ_DICT_SIZE - 1);
+            if (ts == TINFL_STATUS_DONE)
+            {
+                ok = out_pos == f->size;
+                break;
+            }
+            if (ts < 0 || (ts == TINFL_STATUS_NEEDS_MORE_INPUT && in_pos == in_len && in_ofs >= comp_size))
+                break;
+        }
+    }
+    io->close(io->ctx, fh);
+    return ok && (!whole || (uint32_t)c == f->crc);
 }

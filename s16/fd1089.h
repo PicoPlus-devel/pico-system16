@@ -24,4 +24,11 @@ typedef enum
  * 0): data in place in words, opcodes into opcodes. */
 void s16_fd1089_decrypt(s16_fd1089_t type, const uint8_t *key, uint16_t *words, uint16_t *opcodes, uint32_t n);
 
+/* Decrypts n words of the program in place, the first of them word `first`
+ * of the program (address 2 * first): as opcodes when opcode is set, else as
+ * data. A window of the program at a time, as the flash store builds it;
+ * the same words as s16_fd1089_decrypt makes. */
+void s16_fd1089_decrypt_range(s16_fd1089_t type, const uint8_t *key, uint16_t *words, uint32_t first, uint32_t n,
+                              int opcode);
+
 #endif

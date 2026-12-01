@@ -233,3 +233,10 @@ void s16_fd1089_decrypt(s16_fd1089_t type, const uint8_t *key, uint16_t *words, 
         words[i] = decrypt_one(type, 2 * i, src, key, 0);
     }
 }
+
+void s16_fd1089_decrypt_range(s16_fd1089_t type, const uint8_t *key, uint16_t *words, uint32_t first, uint32_t n,
+                              int opcode)
+{
+    for (uint32_t i = 0; i < n; i++)
+        words[i] = decrypt_one(type, 2 * (first + i), words[i], key, opcode);
+}
