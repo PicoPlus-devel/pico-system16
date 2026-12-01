@@ -44,6 +44,8 @@
 
 #include <stdint.h>
 
+#include "flashstore_core.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -242,51 +244,11 @@ s16_files_t s16_probe(s16_set_id_t set, const s16_io_t *io, const char *dir);
 s16_files_t s16_load_files(s16_set_id_t set, s16_files_t want, const s16_io_t *io, const char *dir,
                            uint8_t *(*dest)(void *arg, int i), void *arg);
 
-/* --- Reading files again, a piece at a time (the flash store) ---------------
- * Where each file of a set is, found once by s16_locate, so that a file can
- * be streamed many times without a scan of the folders. */
-#define S16_LOC_POOL 4096 /* the paths, each once */
-typedef struct
-{
-    int16_t path;       /* its path in the pool, -1: not found */
-    uint8_t loose;      /* 1: a file of its own, 0: a zip entry */
-    uint8_t method;     /* a zip entry's: 0 stored, 8 deflated */
-    uint32_t lfh_ofs;   /* a zip entry's local header */
-    uint32_t comp_size; /* a zip entry's compressed size */
-} s16_loc_t;
-
-typedef struct
-{
-    s16_loc_t file[64];
-    uint16_t pool_used;
-    char pool[S16_LOC_POOL];
-} s16_locs_t;
-
-/* Finds the files in `want` as s16_probe does and notes where each is.
- * Returns the mask of the wanted files found. */
-s16_files_t s16_locate(s16_set_id_t set, s16_files_t want, const s16_io_t *io, const char *dir, s16_locs_t *locs);
-
-/* The buffers of a stream, the caller's (no allocation): the inflate window
- * (32 KB), the inflate state and the read buffer. */
-#define S16_STREAM_DICT 32768
-#define S16_STREAM_STATE 8448 /* at least sizeof(tinfl_decompressor) (romload.c checks) */
-#define S16_STREAM_CHUNK 4096
-typedef struct
-{
-    uint8_t *dict;  /* S16_STREAM_DICT bytes */
-    void *state;    /* S16_STREAM_STATE bytes, 8-byte aligned */
-    uint8_t *chunk; /* S16_STREAM_CHUNK bytes */
-    uint64_t bytes; /* the bytes handed out so far (a statistic) */
-} s16_stream_t;
-
-/* Bytes ofs..ofs+n-1 of file i, in order. */
-typedef void (*s16_put_fn)(void *arg, int i, uint32_t ofs, const uint8_t *s, uint32_t n);
-
-/* Streams the first `until` bytes of file i of the set to put, from where
- * s16_locate found it; when until is the file's size, all of it, its CRC
- * checked. Returns 1 when done. */
-int s16_stream_file(s16_set_id_t set, int i, const s16_io_t *io, const s16_locs_t *locs, s16_stream_t *st,
-                    uint32_t until, s16_put_fn put, void *arg);
+/* --- Where the files are (the flash store, pico_shared's flashstore_core.h) --
+ * Finds the files in `want` as s16_probe does and notes in locs where each
+ * is, so that the flash store can stream them again without a scan of the
+ * folders. Returns the mask of the wanted files found. */
+s16_files_t s16_locate(s16_set_id_t set, s16_files_t want, const s16_io_t *io, const char *dir, fs_locs_t *locs);
 
 /* --- The machine's data ---------------------------------------------------
  * What the machine runs from, built from the ROMs in memory from alloc (PSRAM
@@ -313,17 +275,31 @@ s16_files_t s16_load(s16_set_id_t set, int v, const s16_io_t *io, const char *di
 void s16_part_sizes(s16_set_id_t set, int v, uint32_t *sizes);
 
 /* The flash store's way: a window of a part, ofs..ofs+size-1, built in buf
- * from the files s16_locate found, the same bytes as s16_load makes. MAIN,
- * OPCODES and SPRITES take an even ofs and size, TILES multiples of 32 and
- * size * 7 / 4 bytes of buf (the planes' slices after the window). An FD1089
- * set's MAIN and OPCODES need its key (s16_load_key). Returns 1 when done. */
+ * from the files s16_locate found (rd reads them), the same bytes as s16_load
+ * makes. MAIN, OPCODES and SPRITES take an even ofs and size, TILES multiples
+ * of 32 and size * 7 / 4 bytes of buf (the planes' slices after the window).
+ * An FD1089 set's MAIN and OPCODES need its key (s16_load_key). Returns 1 when
+ * done. */
 #define S16_KEY_BYTES 0x2000
-int s16_load_window(s16_set_id_t set, int v, const s16_io_t *io, const s16_locs_t *locs, s16_stream_t *st,
+int s16_load_window(s16_set_id_t set, int v, const fs_reader_t *rd, const fs_locs_t *locs, fs_stream_t *st,
                     const uint8_t *key, int part, uint32_t ofs, uint32_t size, uint8_t *buf);
 
 /* An FD1089 set's key (S16_KEY_BYTES) into key. Returns 1 when done. */
-int s16_load_key(s16_set_id_t set, int v, const s16_io_t *io, const s16_locs_t *locs, s16_stream_t *st,
+int s16_load_key(s16_set_id_t set, int v, const fs_reader_t *rd, const fs_locs_t *locs, fs_stream_t *st,
                  uint8_t *key);
+
+/* The flash store's description of a version (s16_flash.c): its parts, and
+ * how to build them, from dir through io. ctx must stay while s is used. */
+typedef struct
+{
+    s16_set_id_t set;
+    int variant;
+    const s16_io_t *io;
+    const char *dir;
+    fs_reader_t rd;
+} s16_flash_ctx_t;
+void s16_flash_set(fs_set_t *s, s16_flash_ctx_t *ctx, s16_set_id_t set, int v, const s16_io_t *io,
+                   const char *dir);
 
 /* --- Life cycle ------------------------------------------------------------ */
 

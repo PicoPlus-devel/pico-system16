@@ -1,14 +1,18 @@
 /*
- * The flash store (s16/s16_store.c) on the host: every complete variant of
+ * The flash store (pico_shared's flashstore_core.c with s16/s16_flash.c) on
+ * the host: every complete variant of
  * every set under <romroot>/<folder> is copied into a flash of its own (16 MB
  * of memory, 0xff when erased) through the buffers the board gives, each of
  * exactly its size (ASan), and each part is compared with s16_load's.
  *
- *   ./hosttest/s16_storetest <romroot> [--room KB] [--only FOLDER]
+ *   ./hosttest/s16_storetest <romroot> [--room KB] [--only FOLDER] [--window BYTES] [--slots N] [--out FILE]
  *
  * --room KB    the slot's room (default: all of the 16 MB but the first
  *              MB): with 3008 a 4 MB Pico 2's, the large sets must not fit
  * --only F     only the set in folder F
+ * --out FILE   write the slot of the last set copied to FILE, as the board's
+ *              flash holds it: to flash through the probe at the store's
+ *              address (picoflash.sh -a), for a board test without the card
  *
  * Also checks: a byte changed in the copy makes it invalid; the flash is
  * programmed only where it is erased; every block is erased once a copy.
@@ -21,7 +25,7 @@
 #include <time.h>
 
 #include "s16.h"
-#include "s16_store.h"
+#include "flashstore_core.h"
 
 const char *__asan_default_options(void)
 {
@@ -109,14 +113,14 @@ static uint32_t erases, programs, bad;
 static void f_erase(void *ctx, uint32_t ofs, uint32_t len)
 {
     (void)ctx;
-    if (ofs % S16_STORE_BLOCK || len % S16_STORE_BLOCK || ofs + len > FLASH_SIZE)
+    if (ofs % FS_BLOCK || len % FS_BLOCK || ofs + len > FLASH_SIZE)
     {
         printf("  BAD erase %08x %u\n", ofs, len);
         bad++;
         return;
     }
     memset(flash + ofs, 0xff, len);
-    erases += len / S16_STORE_BLOCK;
+    erases += len / FS_BLOCK;
 }
 
 static void f_program(void *ctx, uint32_t ofs, const uint8_t *data, uint32_t len)
@@ -166,17 +170,21 @@ int main(int argc, char **argv)
     const char *root = argv[1];
     uint32_t room = FLASH_SIZE - 0x100000;
     const char *only = NULL;
+    const char *out = NULL;
+    uint32_t last_need = 0;
     for (int a = 2; a < argc; a++)
     {
         if (!strcmp(argv[a], "--room") && a + 1 < argc)
             room = (uint32_t)atoi(argv[++a]) * 1024u;
         else if (!strcmp(argv[a], "--only") && a + 1 < argc)
             only = argv[++a];
+        else if (!strcmp(argv[a], "--out") && a + 1 < argc)
+            out = argv[++a];
     }
     flash = malloc(FLASH_SIZE);
     memset(flash, 0xff, FLASH_SIZE);
 
-    s16_flash_t fl;
+    fs_flash_t fl;
     memset(&fl, 0, sizeof(fl));
     fl.offset = 0x100000;
     fl.base = flash + fl.offset;
@@ -184,18 +192,26 @@ int main(int argc, char **argv)
     fl.erase = f_erase;
     fl.program = f_program;
 
-    s16_store_mem_t mem;
-    mem.window = exact(S16_STORE_WINDOW);
-    mem.key = exact(S16_KEY_BYTES);
-    mem.locs = exact(sizeof(s16_locs_t));
-    mem.stream.dict = exact(S16_STREAM_DICT);
-    mem.stream.state = exact(S16_STREAM_STATE);
-    mem.stream.chunk = exact(S16_STREAM_CHUNK);
-    printf("board buffers: window %u + key %u + locations %u + inflate state %u + chunk %u = %u bytes (m), "
-           "dictionary %u (arena)\n",
-           S16_STORE_WINDOW, S16_KEY_BYTES, (unsigned)sizeof(s16_locs_t), S16_STREAM_STATE, S16_STREAM_CHUNK,
-           (unsigned)(S16_STORE_WINDOW + S16_KEY_BYTES + sizeof(s16_locs_t) + S16_STREAM_STATE + S16_STREAM_CHUNK),
-           S16_STREAM_DICT);
+    /* the smallest window the board gives: the framebuffer's top rows
+     * (61,440 bytes) less the buffers carved from them */
+    uint32_t window_size = 61440 - FS_STREAM_STATE - FS_STREAM_CHUNK - (uint32_t)((sizeof(fs_locs_t) + 7) & ~7u) -
+                           S16_KEY_BYTES;
+    for (int a = 2; a < argc; a++)
+        if (!strcmp(argv[a], "--window") && a + 1 < argc)
+            window_size = (uint32_t)atoi(argv[a + 1]);
+    fs_work_t work;
+    memset(&work, 0, sizeof(work));
+    work.locs = exact(sizeof(fs_locs_t));
+    work.extra = exact(S16_KEY_BYTES);
+    int slots = 1;
+    for (int a = 2; a < argc; a++)
+        if (!strcmp(argv[a], "--slots") && a + 1 < argc)
+            slots = atoi(argv[a + 1]);
+    for (int k = 0; k < slots && k < FS_MAX_SLOTS; k++)
+        fs_stream_slot(&work.stream, k, exact(FS_STREAM_DICT), exact(FS_STREAM_STATE), exact(FS_STREAM_CHUNK));
+    uint8_t *window = exact(window_size);
+    printf("window %u bytes, dictionary %u, inflate state %u, chunk %u, locations %u, key %u\n", window_size,
+           FS_STREAM_DICT, FS_STREAM_STATE, FS_STREAM_CHUNK, (unsigned)sizeof(fs_locs_t), S16_KEY_BYTES);
 
     int fails = 0, copies = 0;
     for (int s = 0; s < S16_SET_COUNT; s++)
@@ -211,7 +227,11 @@ int main(int argc, char **argv)
             const s16_files_t want = s16_variant_files((s16_set_id_t)s, v);
             if ((found & want) != want)
                 continue;
-            const uint32_t need = s16_store_need((s16_set_id_t)s, v);
+            fs_set_t set;
+            s16_flash_ctx_t ctx;
+            s16_flash_set(&set, &ctx, (s16_set_id_t)s, v, &io, dir);
+            set.work = &work;
+            const uint32_t need = fs_need(&set);
             printf("%-14s %-10s need %5u KB: ", si->folder, si->variant_set[v], need / 1024);
             fflush(stdout);
 
@@ -227,18 +247,18 @@ int main(int argc, char **argv)
 
             erases = programs = bad = 0;
             bytes_read = 0;
-            mem.stream.bytes = 0;
+            work.stream.bytes = 0;
             scratch_peak = scratch_now;
             const double t0 = now_s();
-            const int r = s16_store_write(&fl, (s16_set_id_t)s, v, &io, dir, &mem);
+            const int r = fs_write(&fl, &set, window, window_size);
             const double t1 = now_s();
             if (need > room)
             {
-                printf("does not fit: %s\n", r == S16_STORE_NOROOM ? "refused, ok" : "NOT REFUSED");
-                if (r != S16_STORE_NOROOM)
+                printf("does not fit: %s\n", r == FS_NOROOM ? "refused, ok" : "NOT REFUSED");
+                if (r != FS_NOROOM)
                     fails++;
             }
-            else if (r != S16_STORE_OK)
+            else if (r != FS_OK)
             {
                 printf("write FAILED (%d)\n", r);
                 fails++;
@@ -246,9 +266,10 @@ int main(int argc, char **argv)
             else
             {
                 copies++;
+                last_need = need;
                 const uint8_t *parts[S16_P_COUNT];
                 uint32_t sizes[S16_P_COUNT];
-                s16_store_parts(&fl, (s16_set_id_t)s, v, parts, sizes);
+                fs_parts(&fl, &set, parts, sizes);
                 int diff = 0;
                 uint32_t total = 0;
                 for (int p = 0; p < S16_P_COUNT; p++)
@@ -266,20 +287,18 @@ int main(int argc, char **argv)
                 /* a changed byte: the copy is no longer valid; put back: valid */
                 const uint32_t poke = (uint32_t)(parts[S16_P_SPRITES] - flash) + sizes[S16_P_SPRITES] / 2;
                 flash[poke] ^= 0x01;
-                const int caught = !s16_store_valid(&fl, (s16_set_id_t)s, v);
+                const int caught = !fs_valid(&fl, &set);
                 flash[poke] ^= 0x01;
-                const int back = s16_store_valid(&fl, (s16_set_id_t)s, v);
-                s16_set_id_t hs;
-                int hv;
-                const int holds = s16_store_holds(&fl, &hs, &hv) && hs == (s16_set_id_t)s && hv == v;
+                const int back = fs_valid(&fl, &set);
+                const int holds = fs_holds(&fl, &set);
                 printf("%s; data %u KB, inflated %.1f MB (%.1fx), read %.1f MB, %u blocks erased (%u), "
                        "loader scratch peak %u B, %.2f s%s%s%s%s\n",
-                       diff ? "PARTS DIFFER" : "parts equal", total / 1024, mem.stream.bytes / 1048576.0,
-                       mem.stream.bytes / (double)total, bytes_read / 1048576.0, erases, need / S16_STORE_BLOCK,
+                       diff ? "PARTS DIFFER" : "parts equal", total / 1024, work.stream.bytes / 1048576.0,
+                       work.stream.bytes / (double)total, bytes_read / 1048576.0, erases, need / FS_BLOCK,
                        scratch_peak - scratch_now, t1 - t0, caught ? "" : ", CORRUPTION NOT CAUGHT",
                        back ? "" : ", NOT VALID", holds ? "" : ", HEADER WRONG",
                        bad ? ", BAD FLASH OPERATIONS" : "");
-                if (diff || !caught || !back || !holds || bad || erases != need / S16_STORE_BLOCK)
+                if (diff || !caught || !back || !holds || bad || erases != need / FS_BLOCK)
                     fails++;
             }
             for (int p = 0; p < S16_P_COUNT; p++)
@@ -288,5 +307,14 @@ int main(int argc, char **argv)
         }
     }
     printf("%d copies, %d failures\n", copies, fails);
+    if (out && last_need)
+    {
+        FILE *f = fopen(out, "wb");
+        if (!f || fwrite(flash + fl.offset, 1, last_need, f) != last_need)
+            fails++;
+        if (f)
+            fclose(f);
+        printf("slot written to %s: %u KB\n", out, last_need / 1024);
+    }
     return fails ? 1 : 0;
 }

@@ -32,7 +32,7 @@
  *                  F (outdir/ram_F_*.bin)
  *   --dsw1 N       the DIP switches of DSW1, instead of the set's default
  *   --dsw2 N, --dsw3 N  the same for DSW2 and DSW3 (N in decimal or 0x hex)
- *   --store        run from a copy made by the flash store (s16_store.c) in a
+ *   --store        run from a copy made by the flash store (flashstore_core.c) in a
  *                  flash of its own, as a board without PSRAM does
  *   --hash FILE    write, per frame, a CRC32 of the 68000's RAM and the video
  *                  RAM, for comparing two builds of the core
@@ -73,7 +73,7 @@
 #include "s16.h"
 #include "s16_input.h"
 #include "s16_internal.h" /* --dumpram, --hash */
-#include "s16_store.h"    /* --store */
+#include "flashstore_core.h" /* --store */
 #include "miniz.h"
 #if HOST_SDL
 #include "host_sdl.h"
@@ -638,29 +638,32 @@ int main(int argc, char **argv)
          * run from there: the board without PSRAM */
         uint8_t *flash = malloc(16u << 20);
         memset(flash, 0xff, 16u << 20);
-        s16_flash_t fl;
+        fs_flash_t fl;
         memset(&fl, 0, sizeof(fl));
         fl.base = flash;
         fl.room = 16u << 20;
         fl.ctx = flash;
         fl.erase = store_erase;
         fl.program = store_program;
-        s16_store_mem_t mem;
-        mem.window = malloc(S16_STORE_WINDOW);
-        mem.key = malloc(S16_KEY_BYTES);
-        mem.locs = malloc(sizeof(s16_locs_t));
-        mem.stream.dict = malloc(S16_STREAM_DICT);
-        mem.stream.state = malloc(S16_STREAM_STATE);
-        mem.stream.chunk = malloc(S16_STREAM_CHUNK);
-        mem.stream.bytes = 0;
-        const int r = s16_store_write(&fl, (s16_set_id_t)set, variant, &io, dir, &mem);
-        if (r != S16_STORE_OK)
+        fs_work_t work;
+        memset(&work, 0, sizeof(work));
+        work.locs = malloc(sizeof(fs_locs_t));
+        work.extra = malloc(S16_KEY_BYTES);
+        fs_stream_slot(&work.stream, 0, malloc(FS_STREAM_DICT), malloc(FS_STREAM_STATE), malloc(FS_STREAM_CHUNK));
+        fs_stream_slot(&work.stream, 1, malloc(FS_STREAM_DICT), malloc(FS_STREAM_STATE), malloc(FS_STREAM_CHUNK));
+        uint8_t *window = malloc(0x10000);
+        fs_set_t fset;
+        s16_flash_ctx_t fctx;
+        s16_flash_set(&fset, &fctx, (s16_set_id_t)set, variant, &io, dir);
+        fset.work = &work;
+        const int r = fs_write(&fl, &fset, window, 0x10000);
+        if (r != FS_OK)
         {
             printf("%s (%s): the flash store's copy failed (%d)\n", si->title, si->variant_set[variant], r);
             return 2;
         }
-        s16_store_parts(&fl, (s16_set_id_t)set, variant, parts, part_sizes);
-        printf("running from the flash store's copy (%u KB)\n", s16_store_need((s16_set_id_t)set, variant) / 1024);
+        fs_parts(&fl, &fset, parts, part_sizes);
+        printf("running from the flash store's copy (%u KB)\n", fs_need(&fset) / 1024);
     }
     t0 = now_s();
     rom_lo = parts[S16_P_MAIN];

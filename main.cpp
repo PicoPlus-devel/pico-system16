@@ -62,7 +62,7 @@ FRENS_ATTRACT_DIRS("/roms/arcade/GOLDNAXE|/roms/arcade/AURAIL|/roms/arcade/ALTBE
 
 #include "s16.h"
 #include "s16_input.h"
-#include "s16_store.h"
+#include "flashstore.h"
 
 #if !HSTX
 #error "picoSystem16 needs a board with HSTX video output"
@@ -100,24 +100,12 @@ FRENS_ATTRACT_DIRS("/roms/arcade/GOLDNAXE|/roms/arcade/AURAIL|/roms/arcade/ALTBE
 #define S16_FRAME_STATS 0
 #endif
 
-// 1: the games run from the flash store on a board with PSRAM as well, as on
-// a board without (see "The flash store"); with S16_FRAME_STATS the start
-// also times reads of flash against PSRAM.
-#ifndef S16_FLASH_STORE_TEST
-#define S16_FLASH_STORE_TEST 0
-#endif
-// Not 0: the flash store takes no more than this many KB, as on a board with
-// less flash (3072: what a 4 MB Raspberry Pi Pico 2 leaves after the program).
-#ifndef S16_STORE_LIMIT_KB
-#define S16_STORE_LIMIT_KB 0
-#endif
-// 1 (bootloader builds): every start from the loader's menu behaves as if the
-// loader's attract mode had started the application (1 minute), and every
-// second such start the flash store has 1 MB only, so no set fits (see
-// attractTestSetup()). For testing attract mode without waiting for the loader
-// to pick this application.
-#ifndef S16_ATTRACT_TEST
-#define S16_ATTRACT_TEST 0
+// FRENS_FLASH_STORE_TEST, FRENS_FLASH_STORE_LIMIT_KB and
+// FRENS_FLASH_STORE_ATTRACT_TEST (CMake FLASH_STORE_TEST, ...) are the flash
+// store's test builds, see pico_shared/flashstore.h; with S16_FRAME_STATS,
+// FRENS_FLASH_STORE_TEST also times reads of flash against PSRAM at the start.
+#ifndef FRENS_FLASH_STORE_TEST
+#define FRENS_FLASH_STORE_TEST 0
 #endif
 
 // Output gains in Q8 (256 = unity). The board's mix peaks at about half of
@@ -581,241 +569,70 @@ static void clearRestartMark()
 }
 
 // ---------------------------------------------------------------------------
-// The flash store (boards without PSRAM; s16/s16_store.h).
+// The flash store (boards without PSRAM; pico_shared/flashstore.h).
 //
 // Without PSRAM a set's data is built in flash once, from the card, and the
 // machine runs from it there, as from PSRAM. One set at a time: starting
-// another copies that one over it. The copy is pico-cps1's flash part
-// (writeFlashPart) with the window in SRAM: it runs while no set does, in the
-// machine's own memory (s16_idle_memory) and the arena, with pico_shared's
-// progress screen and the USB host's task between the steps, and is followed
-// by a restart that starts the set (restartToStart()).
-//
-// The slot: the flash after the program and its settings sector, from a
-// 64 KB boundary, to the end of the chip (16 MB at most, its top
-// FLASH_RESERVED_TOP left alone), where pico_shared puts a ROM on a board
-// without PSRAM. pico-bootLoader flashing another application, or a program
-// grown larger, can overwrite it or move it: the copy is then made again.
+// another copies that one over it. The copy runs while no set does, with the
+// progress screen; besides the framebuffer it gets the machine's own memory
+// (s16_idle_memory) and the arena for larger windows, and is followed by a
+// restart that starts the set (FlashStore::restartToStart()).
 // ---------------------------------------------------------------------------
-static bool usePsram()
+static int startedAfterCopy = -1; // the set this boot started for, after its copy
+
+// The flash store's description of a version (s16/s16_flash.c), on the stack
+// of whoever needs it.
+struct FlashSet
 {
-    return Frens::isPsramEnabled() && !S16_FLASH_STORE_TEST;
+    fs_set_t s;
+    s16_flash_ctx_t ctx;
+    char dir[48];
+};
+
+static fs_set_t *flashSet(FlashSet &f, int set, int v)
+{
+    setDir(set, f.dir, sizeof(f.dir));
+    s16_flash_set(&f.s, &f.ctx, (s16_set_id_t)set, v, &romIo, f.dir);
+    return &f.s;
 }
 
-static s16_flash_t store;                                    // base NULL: no room
-static int8_t storeChecked[S16_SET_COUNT][S16_MAX_VARIANTS]; // 0 not yet, 1 whole, -1 not
-static uint32_t storeShown;                                  // the progress screen's last update
-
-static void storeErase(void *, uint32_t ofs, uint32_t len)
-{
-    Frens::flashEraseSafe(ofs, len);
-}
-
-static void storeProgram(void *, uint32_t ofs, const uint8_t *data, uint32_t len)
-{
-    Frens::flashProgramSafe(ofs, data, len);
-}
-
-static void storeSync(void *)
-{
-    xip_cache_invalidate_range(store.offset, store.room);
-}
-
-// Between the steps of a copy: the USB host stack (the interrupts are off
-// during each erase and program, as when pico_shared writes a ROM) and the
-// progress screen, every 64 KB.
-static void storeStep(void *, uint32_t done, uint32_t total)
-{
-    tuh_task();
-    if (done - storeShown >= 0x10000 || done == total)
-    {
-        storeShown = done;
-        Frens::flashProgressUpdate(done, total);
-    }
-}
-
-#if S16_ATTRACT_TEST && FRENS_ATTRACT_APP
-// S16_ATTRACT_TEST: the starts from the loader's menu are counted in
-// ATTRACT_TEST_FILE; each sets the attract word as the loader's attract mode
-// does (1 minute), and every second one limits the store to 1 MB. A restart
-// after a copy keeps the word and its start's limit.
-#define ATTRACT_TEST_FILE ROMROOT "/S16ATTR.TXT"
-static uint32_t attractTestLimitKB;
-
-static void attractTestSetup()
-{
-    if (!Frens::isLaunchedFromBootloader())
-        return;
-    FIL f;
-    UINT n = 0;
-    char buf[12] = {};
-    unsigned runs = 0;
-    if (f_open(&f, ATTRACT_TEST_FILE, FA_READ) == FR_OK)
-    {
-        if (f_read(&f, buf, sizeof(buf) - 1, &n) == FR_OK)
-            runs = (unsigned)atoi(buf);
-        f_close(&f);
-    }
-    if (!frens_attract_word_valid(watchdog_hw->scratch[FRENS_ATTRACT_SCRATCH]))
-    {
-        // a start from the loader's menu: a new run
-        runs++;
-        if (f_open(&f, ATTRACT_TEST_FILE, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK)
-        {
-            snprintf(buf, sizeof(buf), "%u\n", runs);
-            f_write(&f, buf, (UINT)strlen(buf), &n);
-            f_close(&f);
-        }
-        watchdog_hw->scratch[FRENS_ATTRACT_SCRATCH] = FRENS_ATTRACT_MAGIC | 1;
-    }
-    attractTestLimitKB = runs % 2 == 0 ? 1024 : 0;
-    printf("S16_ATTRACT_TEST: run %u, attract mode for 1 minute, flash store %s\n", runs,
-           attractTestLimitKB ? "limited to 1 MB (no set fits)" : "whole");
-}
-#endif
-
-static void openStore()
-{
-    if (usePsram())
-        return;
-    const uint32_t exp = Frens::storage_get_flash_jedec_id() & 0xff;
-    const uint32_t chip = exp >= 20 && exp < 32 ? (1u << exp) : 0;
-    const uintptr_t start = (FLASHPARAM_ADDRESS + FLASH_SECTOR_SIZE + 0xffff) & ~(uintptr_t)0xffff;
-    uintptr_t end = XIP_BASE + (chip > 16u * 1024 * 1024 ? 16u * 1024 * 1024 : chip);
-    if (end > XIP_BASE + FLASH_RESERVED_TOP)
-        end -= FLASH_RESERVED_TOP;
-    if (end <= start + S16_STORE_BLOCK)
-    {
-        printf("Flash store: no room after the program\n");
-        return;
-    }
-    uint32_t room = (uint32_t)(end - start) & ~(uint32_t)(S16_STORE_BLOCK - 1);
-    uint32_t limitKB = S16_STORE_LIMIT_KB;
-#if S16_ATTRACT_TEST && FRENS_ATTRACT_APP
-    if (attractTestLimitKB)
-        limitKB = attractTestLimitKB;
-#endif
-    if (limitKB && room > limitKB * 1024u)
-        room = (limitKB * 1024u) & ~(uint32_t)(S16_STORE_BLOCK - 1);
-    store.base = (const uint8_t *)start;
-    store.offset = (uint32_t)(start - XIP_BASE);
-    store.room = room;
-    store.erase = storeErase;
-    store.program = storeProgram;
-    store.sync = storeSync;
-    store.step = storeStep;
-    printf("Flash store: %lu KB at 0x%08lx%s\n", (unsigned long)(room / 1024), (unsigned long)start,
-           limitKB ? " (limited)" : "");
-}
-
-// Whether the store holds the variant whole: checked (the data's CRC) once a
-// boot.
+// Whether the store holds the version whole (checked once a boot).
 static bool storeValid(int set, int v)
 {
-    if (!store.base)
-        return false;
-    int8_t &c = storeChecked[set][v];
-    if (!c)
-    {
-        const uint64_t t0 = Frens::time_us();
-        c = s16_store_valid(&store, (s16_set_id_t)set, v) ? 1 : -1;
-        if (c > 0)
-            printf("Flash store: %s (%s), checked in %lu ms\n", s16_sets[set].title, s16_sets[set].variant_set[v],
-                   (unsigned long)((Frens::time_us() - t0) / 1000));
-    }
-    return c > 0;
+    FlashSet f;
+    return FlashStore::room() && FlashStore::valid(flashSet(f, set, v));
 }
 
-// The variant the store holds of the set, whole, or -1.
+// The version the store holds of the set, whole, or -1.
 static int storeVariant(int set)
 {
-    s16_set_id_t hs;
-    int hv;
-    if (!store.base || !s16_store_holds(&store, &hs, &hv) || (int)hs != set)
-        return -1;
-    return storeValid(set, hv) ? hv : -1;
+    for (int v = 0; v < s16_sets[set].nvariants; v++)
+        if (storeValid(set, v))
+            return v;
+    return -1;
 }
 
-// After a copy the board restarts and starts the set at once: while flash is
-// erased the interrupts are off, the USB host sends no frames, and on the
-// Fruit Jam the onboard hub, and the controller behind it, then stay
-// suspended (pico-cps1 restarts the same way). The set goes in watchdog
-// scratch 0 and 1 (picoSystem16's own; the SDK uses 4-7, pico_shared 6 and 7
-// for pico-bootLoader), which a power cycle clears.
-#define START_AFTER_RESTART 0x52363153u // "S16R"
-static int startedAfterCopy = -1;       // the set this boot started for, after its copy
-
-static void __attribute__((noreturn)) restartToStart(int set)
+// The flash a version takes in the store.
+static uint32_t storeNeed(int set, int v)
 {
-    watchdog_hw->scratch[0] = START_AFTER_RESTART;
-    watchdog_hw->scratch[1] = (uint32_t)set;
-    printf("Restarting to start %s\n", s16_sets[set].title);
-    sleep_ms(20); // the message out
-    // watchdog_enable(): pico-bootLoader resumes the application after it
-    watchdog_enable(1, true);
-    while (true)
-        tight_loop_contents();
+    FlashSet f;
+    return fs_need(flashSet(f, set, v));
 }
 
-// The set the board restarted for, or -1.
-static int takeRestartStart()
-{
-    if (watchdog_hw->scratch[0] != START_AFTER_RESTART)
-        return -1;
-    watchdog_hw->scratch[0] = 0;
-    const uint32_t set = watchdog_hw->scratch[1];
-    return set < (uint32_t)S16_SET_COUNT ? (int)set : -1;
-}
-
-// Copies the variant into the store (s16_store_result_t): the window, the
-// key, where the files are and the stream's state in the machine's own
-// memory, the inflate window in the arena; nothing runs then (startSet()).
-static int writeStore(int set, int v, const char *dir)
+// Copies the version into the store (fs_result_t).
+static int writeStore(int set, int v)
 {
     uint32_t idle = 0;
-    uint8_t *const mem0 = (uint8_t *)s16_idle_memory(&idle);
-    const uint32_t locs = (sizeof(s16_locs_t) + 7) & ~7u;
-    const uint32_t need = S16_STORE_WINDOW + S16_KEY_BYTES + locs + S16_STREAM_STATE + S16_STREAM_CHUNK;
-    static_assert(sizeof(arena) >= S16_STREAM_DICT, "the arena holds the inflate window");
-    if (idle < need)
-    {
-        printf("Flash store: %lu bytes of the machine's memory, %lu needed\n", (unsigned long)idle,
-               (unsigned long)need);
-        return S16_STORE_FILES;
-    }
-    s16_store_mem_t mem;
-    uint8_t *p = mem0;
-    mem.window = p;
-    p += S16_STORE_WINDOW;
-    mem.key = p;
-    p += S16_KEY_BYTES;
-    mem.locs = (s16_locs_t *)p;
-    p += locs;
-    mem.stream.state = p;
-    p += S16_STREAM_STATE;
-    mem.stream.chunk = p;
-    mem.stream.dict = arena;
-    mem.stream.bytes = 0;
-
-    printf("Copying %s (%s) into flash: %lu KB\n", s16_sets[set].title, s16_sets[set].variant_set[v],
-           (unsigned long)(s16_store_need((s16_set_id_t)set, v) / 1024));
-    const uint64_t t0 = Frens::time_us();
-    storeShown = 0;
-    Frens::flashProgressBegin("Copying game data to flash memory", s16_sets[set].title);
-    const int r = s16_store_write(&store, (s16_set_id_t)set, v, &romIo, dir, &mem);
-    Frens::flashProgressEnd(r == S16_STORE_OK);
-    printf("Copy %s: %lu ms, %lu KB inflated\n", r == S16_STORE_OK ? "done" : "FAILED",
-           (unsigned long)((Frens::time_us() - t0) / 1000), (unsigned long)(mem.stream.bytes / 1024));
+    void *const mem = s16_idle_memory(&idle);
+    const FlashStore::Region lend[] = {{mem, idle}, {arena, (uint32_t)sizeof(arena)}};
+    FlashSet f;
+    const int r = FlashStore::write(flashSet(f, set, v), s16_sets[set].title, lend, 2);
     // the machine's memory as at boot
-    memset(mem0, 0, idle);
+    memset(mem, 0, idle);
     s16_init(S16_FMT_RGB555, SAMPLERATE);
-    memset(storeChecked, 0, sizeof(storeChecked));
     return r;
 }
 
-// ---------------------------------------------------------------------------
-// The sets that can be played: complete on the card
-// ---------------------------------------------------------------------------
 // Without PSRAM: the first complete version that fits the flash store
 // (Altered Beast: set 8, where sets 7 and 6 need more). A set whose every
 // complete version needs more flash than the board has is not offered
@@ -823,7 +640,7 @@ static int writeStore(int set, int v, const char *dir)
 static int pickVariant(int s, s16_files_t found)
 {
     const int first = s16_variant_found((s16_set_id_t)s, found);
-    if (usePsram() || first < 0)
+    if (FlashStore::usePsram() || first < 0)
         return first;
     uint32_t least = UINT32_MAX;
     for (int v = 0; v < s16_sets[s].nvariants; v++)
@@ -831,8 +648,8 @@ static int pickVariant(int s, s16_files_t found)
         const s16_files_t want = s16_variant_files((s16_set_id_t)s, v);
         if ((found & want) != want)
             continue;
-        const uint32_t need = s16_store_need((s16_set_id_t)s, v);
-        if (store.base && need <= store.room)
+        const uint32_t need = storeNeed(s, v);
+        if (need <= FlashStore::room())
             return v;
         if (need < least)
             least = need;
@@ -846,7 +663,7 @@ static void probeSets()
 {
     char dir[48];
     navailable = 0;
-    flashRoomKB = store.base ? store.room / 1024 : 0;
+    flashRoomKB = FlashStore::room() / 1024;
     for (int s = 0; s < S16_SET_COUNT; s++)
     {
         available[s] = -1;
@@ -860,7 +677,7 @@ static void probeSets()
         }
         // without PSRAM: the set in the flash store plays without the card,
         // and is kept when the card has the same version
-        const int stored = usePsram() ? -1 : storeVariant(s);
+        const int stored = FlashStore::usePsram() ? -1 : storeVariant(s);
         if (stored >= 0)
         {
             const s16_files_t want = s16_variant_files((s16_set_id_t)s, stored);
@@ -1073,7 +890,7 @@ static void startSet(int set)
     const uint64_t t0 = Frens::time_us();
     waitSound(); // the sound board is not running on core1 while it is set up
     freePsramParts();
-    if (usePsram())
+    if (FlashStore::usePsram())
     {
         const s16_files_t got = s16_load((s16_set_id_t)set, v, &romIo, dir, psramAlloc, psramFree, parts, sizes);
         if (got != s16_variant_files((s16_set_id_t)set, v))
@@ -1090,12 +907,12 @@ static void startSet(int set)
         // from the flash store, copied there first if it does not hold the set
         if (!storeValid(set, v))
         {
-            const uint32_t need = s16_store_need((s16_set_id_t)set, v);
-            if (!store.base || need > store.room)
+            const uint32_t need = storeNeed(set, v);
+            if (need > FlashStore::room())
             {
                 char why[48];
                 snprintf(why, sizeof(why), "It needs %lu KB of flash, has %lu.", (unsigned long)(need / 1024),
-                         (unsigned long)(store.base ? store.room / 1024 : 0));
+                         (unsigned long)(FlashStore::room() / 1024));
                 drawFailedScreen(set, why);
                 state = State::Failed;
                 return;
@@ -1109,17 +926,18 @@ static void startSet(int set)
                 state = State::Failed;
                 return;
             }
-            const int r = writeStore(set, v, dir);
-            if (r != S16_STORE_OK)
+            const int r = writeStore(set, v);
+            if (r != FS_OK)
             {
-                drawFailedScreen(set, r == S16_STORE_FILES ? "Its files could not be read."
-                                                           : "It could not be copied into flash.");
+                drawFailedScreen(set, r == FS_FILES ? "Its files could not be read."
+                                                    : "It could not be copied into flash.");
                 state = State::Failed;
                 return;
             }
-            restartToStart(set); // see restartToStart()
+            FlashStore::restartToStart(set); // see pico_shared/flashstore.h
         }
-        s16_store_parts(&store, (s16_set_id_t)set, v, parts, sizes);
+        FlashSet f;
+        FlashStore::parts(flashSet(f, set, v), parts, sizes);
     }
     arenaUsed = 0;
     s16_start((s16_set_id_t)set, v, parts, sizes, fastAlloc, psramAlloc);
@@ -1129,8 +947,8 @@ static void startSet(int set)
     running = set;
     writeLastSet(set);
     printf("Started %s (%s) from %s in %lu ms; %lu bytes kept in SRAM\n", s16_sets[set].title,
-           s16_sets[set].variant_set[v], usePsram() ? "PSRAM" : "flash", (unsigned long)((Frens::time_us() - t0) / 1000),
-           (unsigned long)s16_fast_bytes());
+           s16_sets[set].variant_set[v], FlashStore::usePsram() ? "PSRAM" : "flash",
+           (unsigned long)((Frens::time_us() - t0) / 1000), (unsigned long)s16_fast_bytes());
     s16_pads_reset(&pads);
     pads.xy_b3 = 1; // X and Y: button 3
     state = State::Game;
@@ -1339,7 +1157,7 @@ static uint32_t soundPushed = 0; // core0's own
 
 #if S16_FRAME_STATS
 static void statsStartCounter();
-#if S16_FLASH_STORE_TEST
+#if FRENS_FLASH_STORE_TEST
 static void benchmarkReads();
 #endif
 #endif
@@ -1507,7 +1325,7 @@ static void statsStartCounter()
     m33_hw->dwt_ctrl |= M33_DWT_CTRL_CYCCNTENA_BITS;
 }
 
-#if S16_FLASH_STORE_TEST
+#if FRENS_FLASH_STORE_TEST
 // Reads of flash (the store's slot) against PSRAM at the board's clock: n
 // reads of `size` bytes each at random places (aligned to the size) over
 // `span` bytes, the XIP cache cleaned and emptied first, the interrupts off,
@@ -1535,7 +1353,8 @@ static uint32_t __not_in_flash_func(benchReads)(const uint8_t *base, uint32_t sp
 static void benchmarkReads()
 {
     const uint32_t span = 2u << 20, n = 50000;
-    const uint8_t *flashBase = store.base && store.room >= span ? store.base : (const uint8_t *)(XIP_BASE + 0x100000);
+    const uint8_t *flashBase =
+        FlashStore::room() >= span ? FlashStore::base() : (const uint8_t *)(XIP_BASE + 0x100000);
     uint8_t *psram = Frens::isPsramEnabled() ? (uint8_t *)Frens::f_malloc(span) : nullptr;
     uint32_t sink = 0;
     printf("Reads at %lu MHz, %lu at random over 2 MB (SRAM: 32 KB), cycles per read:\n",
@@ -2220,18 +2039,17 @@ int main()
     soundOnCore1 = true;
     printf("Sound board on core1\n");
 
-    printf("PSRAM: %s\n", Frens::isPsramEnabled() ? (usePsram() ? "yes" : "yes, not used (S16_FLASH_STORE_TEST)")
-                                                    : "no: the games run from flash");
-#if S16_ATTRACT_TEST && FRENS_ATTRACT_APP
-    if (sdOk)
-        attractTestSetup();
-#endif
-    openStore();
-#if S16_FRAME_STATS && S16_FLASH_STORE_TEST
+    printf("PSRAM: %s\n", Frens::isPsramEnabled()
+                               ? (FlashStore::usePsram() ? "yes" : "yes, not used (FRENS_FLASH_STORE_TEST)")
+                               : "no: the games run from flash");
+    FlashStore::open();
+#if S16_FRAME_STATS && FRENS_FLASH_STORE_TEST
     benchmarkReads();
 #endif
     probeSets();
-    startedAfterCopy = takeRestartStart();
+    startedAfterCopy = FlashStore::takeRestartStart();
+    if (startedAfterCopy >= S16_SET_COUNT)
+        startedAfterCopy = -1;
     if (startedAfterCopy >= 0 && available[startedAfterCopy] >= 0)
         startSet(startedAfterCopy);
     else

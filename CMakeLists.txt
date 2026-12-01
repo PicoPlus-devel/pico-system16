@@ -101,7 +101,8 @@ set(S16_CORE_SRC
     s16/ym2151.c
     s16/upd7759.c
     s16/romload.c
-    s16/s16_store.c
+    s16/s16_flash.c
+    pico_shared/flashstore_core.c
     third_party/miniz/miniz.c
 )
 set(S16_M68K_SRC
@@ -118,6 +119,7 @@ add_executable(${projectname}
     DefaultSS555.c
     carousel_art.c
     pico_shared/carousel.cpp
+    pico_shared/flashstore.cpp
 )
 
 # Only inflate and crc32 are used; everything else in miniz is compiled out.
@@ -153,21 +155,21 @@ endif()
 if(S16_TILE_SRAM_TEST)
     target_compile_definitions(${projectname} PRIVATE S16_TILE_SRAM_TEST=1)
 endif()
-# -DS16_FLASH_STORE_TEST=1: the games run from the flash store on a board with
+# The flash store's test builds (pico_shared/flashstore.h):
+# -DFLASH_STORE_TEST=1: the games run from the flash store on a board with
 # PSRAM as well, as on one without (with S16_FRAME_STATS, the start also times
-# reads of flash against PSRAM). -DS16_STORE_LIMIT_KB=N: the store takes no
-# more than N KB (3072: what a 4 MB Raspberry Pi Pico 2 leaves). See "The
-# flash store" in main.cpp.
-if(S16_FLASH_STORE_TEST)
-    target_compile_definitions(${projectname} PRIVATE S16_FLASH_STORE_TEST=1)
+# reads of flash against PSRAM). -DFLASH_STORE_LIMIT_KB=N: the store takes no
+# more than N KB (3072: what a 4 MB Raspberry Pi Pico 2 leaves).
+# -DFLASH_STORE_ATTRACT_TEST=1 (with -b): starts from the loader's menu act as
+# attract mode's, every second one with a 1 MB flash store.
+if(FLASH_STORE_TEST)
+    target_compile_definitions(${projectname} PRIVATE FRENS_FLASH_STORE_TEST=1)
 endif()
-if(S16_STORE_LIMIT_KB)
-    target_compile_definitions(${projectname} PRIVATE S16_STORE_LIMIT_KB=${S16_STORE_LIMIT_KB})
+if(FLASH_STORE_LIMIT_KB)
+    target_compile_definitions(${projectname} PRIVATE FRENS_FLASH_STORE_LIMIT_KB=${FLASH_STORE_LIMIT_KB})
 endif()
-# -DS16_ATTRACT_TEST=1 (with -b): starts from the loader's menu act as attract
-# mode's, every second one with a 1 MB flash store (see main.cpp).
-if(S16_ATTRACT_TEST)
-    target_compile_definitions(${projectname} PRIVATE S16_ATTRACT_TEST=1)
+if(FLASH_STORE_ATTRACT_TEST)
+    target_compile_definitions(${projectname} PRIVATE FRENS_FLASH_STORE_ATTRACT_TEST=1)
 endif()
 # For timing on the board: -DS16_FORCE_SET=GOLDNAXE starts that set (its
 # folder name) after the carousel's wait, whatever was played last.
