@@ -859,6 +859,12 @@ void s16_init(s16_fmt_t fmt, int samplerate)
     s16_video_init();
 }
 
+void *s16_idle_memory(uint32_t *bytes)
+{
+    *bytes = (uint32_t)sizeof(m);
+    return &m;
+}
+
 int s16_start(s16_set_id_t set, int variant, const uint8_t *const *parts, const uint32_t *part_sizes,
               s16_alloc_fn fast, s16_alloc_fn slow)
 {

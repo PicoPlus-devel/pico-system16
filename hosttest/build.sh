@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Build the host harnesses:
+#   hosttest/s16_storetest - the flash store (pico_shared's flashstore_core.c) against s16_load, for every set
 #   hosttest/s16_host    - the System 16B core (CPUs, sound board, video, ROM loader)
 #
 # The core in s16/ has no Pico dependencies; this compiles it for Linux
@@ -24,7 +25,7 @@ OPT=${OPT:--O1 -g -fsanitize=address -fno-omit-frame-pointer}
 COMMON=(
   $OPT -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare
   -D_DEFAULT_SOURCE -DS16_M68K_PROFILE=1 ${DEFS:-}
-  -I s16 -I s16/musashi -I third_party/miniz
+  -I s16 -I s16/musashi -I third_party/miniz -I pico_shared
   -DMINIZ_NO_STDIO -DMINIZ_NO_TIME -DMINIZ_NO_ARCHIVE_APIS -DMINIZ_NO_DEFLATE_APIS
   -DMINIZ_NO_ZLIB_APIS -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES
 )
@@ -46,6 +47,8 @@ C_SRC=(
   s16/ym2151.c
   s16/upd7759.c
   s16/romload.c
+  s16/s16_flash.c
+  pico_shared/flashstore_core.c
   third_party/miniz/miniz.c
 )
 MUSASHI=(
@@ -73,3 +76,8 @@ if [ ${#SDL[@]} -gt 0 ]; then
 fi
 gcc "${CFLAGS[@]}" "${HOSTOBJ[@]}" "${OBJS[@]}" $SDL_LIBS -lm -o hosttest/s16_host
 echo "built hosttest/s16_host"
+gcc "${CFLAGS[@]}" -c hosttest/s16_storetest.c -o hosttest/obj/s16_storetest.o
+STORE_OBJS=(hosttest/obj/s16_sets.o hosttest/obj/s16_load.o hosttest/obj/romload.o hosttest/obj/s16_flash.o
+            hosttest/obj/flashstore_core.o hosttest/obj/fd1089.o hosttest/obj/miniz.o)
+gcc "${CFLAGS[@]}" hosttest/obj/s16_storetest.o "${STORE_OBJS[@]}" -lm -o hosttest/s16_storetest
+echo "built hosttest/s16_storetest"

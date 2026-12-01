@@ -101,6 +101,8 @@ set(S16_CORE_SRC
     s16/ym2151.c
     s16/upd7759.c
     s16/romload.c
+    s16/s16_flash.c
+    pico_shared/flashstore_core.c
     third_party/miniz/miniz.c
 )
 set(S16_M68K_SRC
@@ -117,6 +119,7 @@ add_executable(${projectname}
     DefaultSS555.c
     carousel_art.c
     pico_shared/carousel.cpp
+    pico_shared/flashstore.cpp
 )
 
 # Only inflate and crc32 are used; everything else in miniz is compiled out.
@@ -138,7 +141,7 @@ target_compile_definitions(${projectname} PRIVATE
 set_source_files_properties(${S16_CORE_SRC} ${S16_M68K_SRC} PROPERTIES
     COMPILE_OPTIONS "-O2;-fno-tree-loop-distribute-patterns;-fno-strict-aliasing")
 
-# EXTRA_CMAKE_ARGS=-DTM_FRAME_STATS=1 ./bld.sh ... prints over the serial
+# EXTRA_CMAKE_ARGS=-DS16_FRAME_STATS=1 ./bld.sh ... prints over the serial
 # console, every five seconds, the time spent per part of a frame (68000,
 # sound board, drawing), the frame rate against the wall clock and the time
 # left before the display needs the next frame (s16_prof[] in
@@ -151,6 +154,27 @@ if(S16_NO_SOUND_TEST)
 endif()
 if(S16_TILE_SRAM_TEST)
     target_compile_definitions(${projectname} PRIVATE S16_TILE_SRAM_TEST=1)
+endif()
+# The flash store's test builds (pico_shared/flashstore.h):
+# -DFLASH_STORE_TEST=1: the games run from the flash store on a board with
+# PSRAM as well, as on one without (with S16_FRAME_STATS, the start also times
+# reads of flash against PSRAM). -DFLASH_STORE_LIMIT_KB=N: the store takes no
+# more than N KB (3072: what a 4 MB Raspberry Pi Pico 2 leaves).
+# -DFLASH_STORE_ATTRACT_TEST=1 (with -b): starts from the loader's menu act as
+# attract mode's, every second one with a 1 MB flash store.
+if(FLASH_STORE_TEST)
+    target_compile_definitions(${projectname} PRIVATE FRENS_FLASH_STORE_TEST=1)
+endif()
+if(FLASH_STORE_LIMIT_KB)
+    target_compile_definitions(${projectname} PRIVATE FRENS_FLASH_STORE_LIMIT_KB=${FLASH_STORE_LIMIT_KB})
+endif()
+if(FLASH_STORE_ATTRACT_TEST)
+    target_compile_definitions(${projectname} PRIVATE FRENS_FLASH_STORE_ATTRACT_TEST=1)
+endif()
+# For timing on the board: -DS16_FORCE_SET=GOLDNAXE starts that set (its
+# folder name) after the carousel's wait, whatever was played last.
+if(S16_FORCE_SET)
+    target_compile_definitions(${projectname} PRIVATE S16_FORCE_SET="${S16_FORCE_SET}")
 endif()
 
 pico_set_program_name(${projectname} "${projectname}")
@@ -227,6 +251,11 @@ target_compile_definitions(${projectname} PUBLIC
     ENABLEDVI=1
     FRENS_FORCE_USB_MSC_IN_SETTINGS=1   # no ROM browser: offer USB drive mode in the in-game settings
     I2S_AUDIO_RING_SIZE=2048            # room for the audio cushion and a whole frame, see pushAudio() in main.cpp
+    # The flash store (main.cpp) ends where the chip itself says it does
+    # (storage_get_flash_jedec_id()); the board header may set less, e.g. 4 MB
+    # for pico2. The SDK's flash_range_erase/program hard_assert against this,
+    # so it is the most XIP can reach. Spelled as BootPartition.cmake does.
+    PICO_FLASH_SIZE_BYTES=0x1000000
 )
 
 # ---------------------------------------------------------------------------

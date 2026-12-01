@@ -44,6 +44,8 @@
 
 #include <stdint.h>
 
+#include "flashstore_core.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -242,6 +244,12 @@ s16_files_t s16_probe(s16_set_id_t set, const s16_io_t *io, const char *dir);
 s16_files_t s16_load_files(s16_set_id_t set, s16_files_t want, const s16_io_t *io, const char *dir,
                            uint8_t *(*dest)(void *arg, int i), void *arg);
 
+/* --- Where the files are (the flash store, pico_shared's flashstore_core.h) --
+ * Finds the files in `want` as s16_probe does and notes in locs where each
+ * is, so that the flash store can stream them again without a scan of the
+ * folders. Returns the mask of the wanted files found. */
+s16_files_t s16_locate(s16_set_id_t set, s16_files_t want, const s16_io_t *io, const char *dir, fs_locs_t *locs);
+
 /* --- The machine's data ---------------------------------------------------
  * What the machine runs from, built from the ROMs in memory from alloc (PSRAM
  * on the board). */
@@ -263,6 +271,36 @@ typedef enum
 s16_files_t s16_load(s16_set_id_t set, int v, const s16_io_t *io, const char *dir, void *(*alloc)(uint32_t),
                      void (*free_fn)(void *), const uint8_t **parts, uint32_t *part_sizes);
 
+/* Each part's size for the variant (0: the variant has none). */
+void s16_part_sizes(s16_set_id_t set, int v, uint32_t *sizes);
+
+/* The flash store's way: a window of a part, ofs..ofs+size-1, built in buf
+ * from the files s16_locate found (rd reads them), the same bytes as s16_load
+ * makes. MAIN, OPCODES and SPRITES take an even ofs and size, TILES multiples
+ * of 32 and size * 7 / 4 bytes of buf (the planes' slices after the window).
+ * An FD1089 set's MAIN and OPCODES need its key (s16_load_key). Returns 1 when
+ * done. */
+#define S16_KEY_BYTES 0x2000
+int s16_load_window(s16_set_id_t set, int v, const fs_reader_t *rd, const fs_locs_t *locs, fs_stream_t *st,
+                    const uint8_t *key, int part, uint32_t ofs, uint32_t size, uint8_t *buf);
+
+/* An FD1089 set's key (S16_KEY_BYTES) into key. Returns 1 when done. */
+int s16_load_key(s16_set_id_t set, int v, const fs_reader_t *rd, const fs_locs_t *locs, fs_stream_t *st,
+                 uint8_t *key);
+
+/* The flash store's description of a version (s16_flash.c): its parts, and
+ * how to build them, from dir through io. ctx must stay while s is used. */
+typedef struct
+{
+    s16_set_id_t set;
+    int variant;
+    const s16_io_t *io;
+    const char *dir;
+    fs_reader_t rd;
+} s16_flash_ctx_t;
+void s16_flash_set(fs_set_t *s, s16_flash_ctx_t *ctx, s16_set_id_t set, int v, const s16_io_t *io,
+                   const char *dir);
+
 /* --- Life cycle ------------------------------------------------------------ */
 
 /* Once, before anything else. */
@@ -276,6 +314,11 @@ typedef void *(*s16_alloc_fn)(uint32_t size);
  * not valid. */
 int s16_start(s16_set_id_t set, int variant, const uint8_t *const *parts, const uint32_t *part_sizes,
               s16_alloc_fn fast, s16_alloc_fn slow);
+
+/* The machine's own memory (*bytes of it), for a buffer while no set runs
+ * (the flash store's copy). It holds nothing then that is kept: clear it and
+ * call s16_init again before a set is started. */
+void *s16_idle_memory(uint32_t *bytes);
 
 /* The running set, or -1. */
 int s16_running(void);

@@ -26,6 +26,7 @@ opr-*
 
 # Host harness (hosttest/) binaries and outputs
 hosttest/s16_host
+hosttest/s16_storetest
 hosttest/obj/
 hosttest/out*/
 hosttest/**/*.ppm

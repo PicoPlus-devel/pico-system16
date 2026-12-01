@@ -15,8 +15,9 @@
  *     unzipped. With more than one on the card a menu at start-up offers
  *     them (the game played last is chosen after 10 seconds); with one, it
  *     starts.
- *   - the machine's data (up to 4 MB) is built in PSRAM at every start; a
- *     board without PSRAM shows a screen saying so.
+ *   - the machine's data (up to 4 MB) is built in PSRAM at every start; on a
+ *     board without PSRAM it is copied into flash once, the first time the
+ *     game starts, and runs from there (see "The flash store").
  *
  * The picture is 320x224, in the middle of the 320x240 canvas.
  *
@@ -42,9 +43,10 @@
 
 #include "FrensHelpers.h"
 // pico-bootLoader attract mode may start this application (bootloader builds only, see
-// pico_shared/attract.h); not on a board without PSRAM, where the loader also leaves it out of
-// its menu.
-FRENS_ATTRACT_DIRS_PSRAM("/roms/arcade/GOLDNAXE|/roms/arcade/AURAIL|/roms/arcade/ALTBEAST|/roms/arcade/WB3|/roms/arcade/DDUX|/roms/arcade/SDI");
+// pico_shared/attract.h), also on a board without PSRAM, where the games run from flash (see
+// "The flash store"); a set too large for the board's flash is never picked, and with none
+// that fits the application hands back to the loader at once.
+FRENS_ATTRACT_DIRS("/roms/arcade/GOLDNAXE|/roms/arcade/AURAIL|/roms/arcade/ALTBEAST|/roms/arcade/WB3|/roms/arcade/DDUX|/roms/arcade/SDI");
 #include "FrensFonts.h"
 #include "carousel.h"
 #include "carousel_art.h"
@@ -56,8 +58,11 @@ FRENS_ATTRACT_DIRS_PSRAM("/roms/arcade/GOLDNAXE|/roms/arcade/AURAIL|/roms/arcade
 #include "vumeter.h"
 #include "wiipad.h"
 
+#include "hardware/xip_cache.h"
+
 #include "s16.h"
 #include "s16_input.h"
+#include "flashstore.h"
 
 #if !HSTX
 #error "picoSystem16 needs a board with HSTX video output"
@@ -93,6 +98,14 @@ FRENS_ATTRACT_DIRS_PSRAM("/roms/arcade/GOLDNAXE|/roms/arcade/AURAIL|/roms/arcade
 // 5 seconds. For measuring a board.
 #ifndef S16_FRAME_STATS
 #define S16_FRAME_STATS 0
+#endif
+
+// FRENS_FLASH_STORE_TEST, FRENS_FLASH_STORE_LIMIT_KB and
+// FRENS_FLASH_STORE_ATTRACT_TEST (CMake FLASH_STORE_TEST, ...) are the flash
+// store's test builds, see pico_shared/flashstore.h; with S16_FRAME_STATS,
+// FRENS_FLASH_STORE_TEST also times reads of flash against PSRAM at the start.
+#ifndef FRENS_FLASH_STORE_TEST
+#define FRENS_FLASH_STORE_TEST 0
 #endif
 
 // Output gains in Q8 (256 = unity). The board's mix peaks at about half of
@@ -138,6 +151,12 @@ static bool sdOk = false;
 static int available[S16_SET_COUNT]; // per set: the variant that can be played, or -1
 static int navailable = 0;
 static s16_files_t probed[S16_SET_COUNT];
+// Without PSRAM: a set complete on the card that needs more flash than the
+// board has (each version), and what its smallest version needs, in KB. Such
+// a set is not offered (pickVariant()).
+static bool tooLarge[S16_SET_COUNT];
+static uint32_t tooLargeKB[S16_SET_COUNT];
+static uint32_t flashRoomKB; // the flash store's room
 static int running = -1;
 static bool showSettings = false;
 static uint32_t fps = 0;
@@ -196,7 +215,7 @@ static s16_pads_t pads;
         [MOPT_NES_PALETTE] = 0,   /* NES */                                               \
         [MOPT_BUTTON_LAYOUT] = 0, /* NES */                                               \
         [MOPT_TATE_MODE] = 0,     /* the games are horizontal */                          \
-        [MOPT_DISABLE_PSRAM] = 0, /* the games need PSRAM */                              \
+        [MOPT_DISABLE_PSRAM] = 2, /* in-game: the only menu there is */                   \
     }
 
 int8_t g_settings_visibility_tm_quit[MOPT_COUNT] = S16_VISIBILITY(1);
@@ -281,17 +300,26 @@ static void drawNoSetsScreen()
     screenClear(SCR_BG);
     screenText(-1, row++, "picoSystem16", SCR_HI, SCR_BG);
     row++;
-    if (!Frens::isPsramEnabled())
-    {
-        screenText(1, row++, "This board has no PSRAM.", SCR_HI, SCR_BG);
-        row++;
-        screenText(1, row++, "The games need a board with", SCR_FG, SCR_BG);
-        screenText(1, row++, "PSRAM, such as the Adafruit Fruit", SCR_FG, SCR_BG);
-        screenText(1, row++, "Jam or the Pimoroni Pico Plus 2.", SCR_FG, SCR_BG);
-    }
-    else if (!sdOk)
+    bool anyTooLarge = false;
+    for (int s = 0; s < S16_SET_COUNT; s++)
+        anyTooLarge |= tooLarge[s];
+    if (!sdOk)
     {
         screenText(1, row++, "No SD card found.", SCR_HI, SCR_BG);
+    }
+    else if (anyTooLarge)
+    {
+        // without PSRAM: the sets on the card are complete, but too large
+        screenText(1, row++, "The games on the card need more", SCR_HI, SCR_BG);
+        snprintf(buf, sizeof(buf), "flash than this board has (%lu KB):", (unsigned long)flashRoomKB);
+        screenText(1, row++, buf, SCR_HI, SCR_BG);
+        row++;
+        for (int s = 0; s < S16_SET_COUNT; s++)
+            if (tooLarge[s])
+            {
+                snprintf(buf, sizeof(buf), "%s: %lu KB", s16_sets[s].title, (unsigned long)tooLargeKB[s]);
+                screenText(3, row++, buf, SCR_FILE, SCR_BG);
+            }
     }
     else
     {
@@ -343,6 +371,7 @@ static void drawNoSetsScreen()
 // A set whose files looked complete could not be started.
 static void drawFailedScreen(int set, const char *why)
 {
+    printf("%s could not be started: %s\n", s16_sets[set].title, why);
     char buf[48];
     screenClear(SCR_BG);
     snprintf(buf, sizeof(buf), "%s", s16_sets[set].folder);
@@ -358,6 +387,14 @@ static void drawFailedScreen(int set, const char *why)
 
 static int readLastSet()
 {
+#ifdef S16_FORCE_SET
+    // a build for timing on the board (CMake S16_FORCE_SET, as pico-cps1's
+    // CPS_FORCE_SET): this set, after the carousel's wait, whatever was played
+    // last
+    for (int s = 0; s < S16_SET_COUNT; s++)
+        if (strcmp(S16_FORCE_SET, s16_sets[s].folder) == 0)
+            return s;
+#endif
     FIL *fil = (FIL *)Frens::f_malloc(sizeof(FIL));
     int set = 0;
     char c = '0';
@@ -532,34 +569,208 @@ static void clearRestartMark()
 }
 
 // ---------------------------------------------------------------------------
-// The sets that can be played: complete on the card
+// The flash store (boards without PSRAM; pico_shared/flashstore.h).
+//
+// Without PSRAM a set's data is built in flash once, from the card, and the
+// machine runs from it there, as from PSRAM. One set at a time: starting
+// another copies that one over it. The copy runs while no set does, with the
+// progress screen; besides the framebuffer it gets the machine's own memory
+// (s16_idle_memory) and the arena for larger windows, and is followed by a
+// restart that starts the set (FlashStore::restartToStart()).
 // ---------------------------------------------------------------------------
+static int startedAfterCopy = -1; // the set this boot started for, after its copy
+
+// The flash store's description of a version (s16/s16_flash.c), on the stack
+// of whoever needs it.
+struct FlashSet
+{
+    fs_set_t s;
+    s16_flash_ctx_t ctx;
+    char dir[48];
+};
+
+static fs_set_t *flashSet(FlashSet &f, int set, int v)
+{
+    setDir(set, f.dir, sizeof(f.dir));
+    s16_flash_set(&f.s, &f.ctx, (s16_set_id_t)set, v, &romIo, f.dir);
+    return &f.s;
+}
+
+// Whether the store holds the version whole (checked once a boot).
+static bool storeValid(int set, int v)
+{
+    FlashSet f;
+    return FlashStore::room() && FlashStore::valid(flashSet(f, set, v));
+}
+
+// The version the store holds of the set, whole, or -1.
+static int storeVariant(int set)
+{
+    for (int v = 0; v < s16_sets[set].nvariants; v++)
+        if (storeValid(set, v))
+            return v;
+    return -1;
+}
+
+// The flash a version takes in the store.
+static uint32_t storeNeed(int set, int v)
+{
+    FlashSet f;
+    return fs_need(flashSet(f, set, v));
+}
+
+// Copies the version into the store (fs_result_t).
+static int writeStore(int set, int v)
+{
+    uint32_t idle = 0;
+    void *const mem = s16_idle_memory(&idle);
+    const FlashStore::Region lend[] = {{mem, idle}, {arena, (uint32_t)sizeof(arena)}};
+    FlashSet f;
+    const int r = FlashStore::write(flashSet(f, set, v), s16_sets[set].title, lend, 2);
+    // the machine's memory as at boot
+    memset(mem, 0, idle);
+    s16_init(S16_FMT_RGB555, SAMPLERATE);
+    return r;
+}
+
+// Without PSRAM: the first complete version that fits the flash store
+// (Altered Beast: set 8, where sets 7 and 6 need more). A set whose every
+// complete version needs more flash than the board has is not offered
+// (tooLarge: the screen without sets says so).
+static int pickVariant(int s, s16_files_t found)
+{
+    const int first = s16_variant_found((s16_set_id_t)s, found);
+    if (FlashStore::usePsram() || first < 0)
+        return first;
+    uint32_t least = UINT32_MAX;
+    for (int v = 0; v < s16_sets[s].nvariants; v++)
+    {
+        const s16_files_t want = s16_variant_files((s16_set_id_t)s, v);
+        if ((found & want) != want)
+            continue;
+        const uint32_t need = storeNeed(s, v);
+        if (need <= FlashStore::room())
+            return v;
+        if (need < least)
+            least = need;
+    }
+    tooLarge[s] = true;
+    tooLargeKB[s] = least / 1024;
+    return -1;
+}
+
+// The least flash a version of the set takes in the store.
+static uint32_t storeLeast(int set)
+{
+    uint32_t least = UINT32_MAX;
+    for (int v = 0; v < s16_sets[set].nvariants; v++)
+    {
+        const uint32_t need = storeNeed(set, v);
+        if (need < least)
+            least = need;
+    }
+    return least;
+}
+
+// Whether the set's folder is on the card.
+static bool setFolderThere(int set)
+{
+    char dir[48];
+    setDir(set, dir, sizeof(dir));
+    FILINFO fno;
+    return f_stat(dir, &fno) == FR_OK && (fno.fattrib & AM_DIR);
+}
+
+static bool allProbed = false; // probeSets() has run (not yet after a copy's restart, see main)
+
+// The probe on the screen: a row per set, filled in as its files are looked
+// for (reading the card can take seconds on some boards).
+#define SCR_OK rgb(96, 255, 96)
+#define SCR_DIM rgb(120, 120, 120)
+#define PROBE_ROW 6 // the first set's row
+
+static void drawProbeScreen()
+{
+    screenClear(SCR_BG);
+    screenText(-1, 1, "picoSystem16", SCR_HI, SCR_BG);
+    screenText(1, 3, "Looking for the games in " ROMROOT, SCR_FG, SCR_BG);
+    if (!FlashStore::usePsram())
+    {
+        char buf[48];
+        snprintf(buf, sizeof(buf), "No PSRAM: they run from flash (%lu KB)", (unsigned long)flashRoomKB);
+        screenText(1, 4, buf, SCR_FG, SCR_BG);
+    }
+}
+
+static void drawProbeRow(int set, const char *status, uint16_t fg)
+{
+    char buf[48];
+    snprintf(buf, sizeof(buf), "%-26.26s %-12.12s", s16_sets[set].title, status);
+    screenText(1, PROBE_ROW + set, buf, fg, SCR_BG);
+}
+
+// The sets that can be played. Without PSRAM, the card is read only where it
+// has to be (some boards read it slowly): the set in the flash store plays
+// without the card, so its files are not looked for, and of a set no
+// version of which fits the store only its folder is.
 static void probeSets()
 {
     char dir[48];
     navailable = 0;
+    flashRoomKB = FlashStore::room() / 1024;
+    drawProbeScreen();
+    bool anyTooLarge = false;
     for (int s = 0; s < S16_SET_COUNT; s++)
     {
         available[s] = -1;
         probed[s] = 0;
-        // Without PSRAM nothing can run: the screen says so (drawNoSetsScreen)
-        if (sdOk && Frens::isPsramEnabled())
+        tooLarge[s] = false;
+        drawProbeRow(s, "looking...", SCR_FG);
+        const int stored = FlashStore::usePsram() ? -1 : storeVariant(s);
+        if (stored >= 0)
+            available[s] = stored;
+        else if (!FlashStore::usePsram() && storeLeast(s) > FlashStore::room())
+        {
+            if (sdOk && setFolderThere(s))
+            {
+                tooLarge[s] = true;
+                tooLargeKB[s] = storeLeast(s) / 1024;
+            }
+        }
+        else if (sdOk)
         {
             setDir(s, dir, sizeof(dir));
             probed[s] = s16_probe((s16_set_id_t)s, &romIo, dir);
-            available[s] = s16_variant_found((s16_set_id_t)s, probed[s]);
+            available[s] = pickVariant(s, probed[s]);
         }
         if (available[s] >= 0)
         {
+            tooLarge[s] = false;
             navailable++;
-            printf("%-17s %s (%s)\n", s16_sets[s].title, s16_sets[s].variant_set[available[s]],
-                   s16_sets[s].variant_name[available[s]]);
+            printf("%-17s %s (%s)%s\n", s16_sets[s].title, s16_sets[s].variant_set[available[s]],
+                   s16_sets[s].variant_name[available[s]], available[s] == stored ? ", in flash" : "");
+            drawProbeRow(s, available[s] == stored ? "in flash" : "found", SCR_OK);
+        }
+        else if (tooLarge[s])
+        {
+            printf("%-17s not offered: needs %lu KB of flash, this board has %lu KB\n", s16_sets[s].title,
+                   (unsigned long)tooLargeKB[s], (unsigned long)flashRoomKB);
+            drawProbeRow(s, "too large", SCR_HI);
+            anyTooLarge = true;
         }
         else
         {
             printf("%-17s not found (%d files of it)\n", s16_sets[s].title, __builtin_popcountll(probed[s]));
+            drawProbeRow(s, "not found", SCR_DIM);
         }
     }
+    if (anyTooLarge)
+    {
+        char buf[48];
+        snprintf(buf, sizeof(buf), "too large: more than the %lu KB of flash", (unsigned long)flashRoomKB);
+        screenText(1, PROBE_ROW + S16_SET_COUNT + 1, buf, SCR_HI, SCR_BG);
+    }
+    allProbed = true;
 }
 
 // ---------------------------------------------------------------------------
@@ -749,15 +960,55 @@ static void startSet(int set)
     const uint64_t t0 = Frens::time_us();
     waitSound(); // the sound board is not running on core1 while it is set up
     freePsramParts();
-    const s16_files_t got = s16_load((s16_set_id_t)set, v, &romIo, dir, psramAlloc, psramFree, parts, sizes);
-    if (got != s16_variant_files((s16_set_id_t)set, v))
+    if (FlashStore::usePsram())
     {
-        drawFailedScreen(set, "Its files could not be read.");
-        state = State::Failed;
-        return;
+        const s16_files_t got = s16_load((s16_set_id_t)set, v, &romIo, dir, psramAlloc, psramFree, parts, sizes);
+        if (got != s16_variant_files((s16_set_id_t)set, v))
+        {
+            drawFailedScreen(set, "Its files could not be read.");
+            state = State::Failed;
+            return;
+        }
+        for (int p = 0; p < S16_P_COUNT; p++)
+            psramParts[p] = parts[p];
     }
-    for (int p = 0; p < S16_P_COUNT; p++)
-        psramParts[p] = parts[p];
+    else
+    {
+        // from the flash store, copied there first if it does not hold the set
+        if (!storeValid(set, v))
+        {
+            const uint32_t need = storeNeed(set, v);
+            if (need > FlashStore::room())
+            {
+                char why[48];
+                snprintf(why, sizeof(why), "It needs %lu KB of flash, has %lu.", (unsigned long)(need / 1024),
+                         (unsigned long)(FlashStore::room() / 1024));
+                drawFailedScreen(set, why);
+                state = State::Failed;
+                return;
+            }
+            // Copied for this start and still not there: copying again would
+            // only restart the board over and over, wearing the flash.
+            if (set == startedAfterCopy || !sdOk)
+            {
+                drawFailedScreen(set, set == startedAfterCopy ? "It could not be copied into flash."
+                                                              : "Its files could not be read.");
+                state = State::Failed;
+                return;
+            }
+            const int r = writeStore(set, v);
+            if (r != FS_OK)
+            {
+                drawFailedScreen(set, r == FS_FILES ? "Its files could not be read."
+                                                    : "It could not be copied into flash.");
+                state = State::Failed;
+                return;
+            }
+            FlashStore::restartToStart(set); // see pico_shared/flashstore.h
+        }
+        FlashSet f;
+        FlashStore::parts(flashSet(f, set, v), parts, sizes);
+    }
     arenaUsed = 0;
     s16_start((s16_set_id_t)set, v, parts, sizes, fastAlloc, psramAlloc);
     startDips(set, v);
@@ -765,9 +1016,9 @@ static void startSet(int set)
     s16_render_begin();
     running = set;
     writeLastSet(set);
-    printf("Started %s (%s) in %lu ms; %lu bytes kept in SRAM\n", s16_sets[set].title,
-           s16_sets[set].variant_set[v], (unsigned long)((Frens::time_us() - t0) / 1000),
-           (unsigned long)s16_fast_bytes());
+    printf("Started %s (%s) from %s in %lu ms; %lu bytes kept in SRAM\n", s16_sets[set].title,
+           s16_sets[set].variant_set[v], FlashStore::usePsram() ? "PSRAM" : "flash",
+           (unsigned long)((Frens::time_us() - t0) / 1000), (unsigned long)s16_fast_bytes());
     s16_pads_reset(&pads);
     pads.xy_b3 = 1; // X and Y: button 3
     state = State::Game;
@@ -792,6 +1043,8 @@ static void enterChooser()
 // failure.
 static void enterSets()
 {
+    if (!allProbed)
+        probeSets();
     if (navailable == 0)
     {
         state = State::NoSets;
@@ -807,7 +1060,12 @@ static void enterSets()
     {
 #if FRENS_ATTRACT_APP
         // pico-bootLoader attract mode: a random set, which the carousel
-        // runs to before it starts
+        // runs to before it starts. Only sets that are offered: without
+        // PSRAM, none too large for the board's flash (pickVariant()). One
+        // that is not in flash is copied there first (Frank's choice: a
+        // random game every turn, though that takes up to half a minute of
+        // the copy's screen); attract mode carries on across the restart
+        // after the copy.
         if (Frens::attractActive())
         {
             int pick = (int)(get_rand_32() % (uint32_t)navailable);
@@ -971,6 +1229,9 @@ static uint32_t soundPushed = 0; // core0's own
 
 #if S16_FRAME_STATS
 static void statsStartCounter();
+#if FRENS_FLASH_STORE_TEST
+static void benchmarkReads();
+#endif
 #endif
 
 static void __not_in_flash_func(soundTask)()
@@ -1135,6 +1396,65 @@ static void statsStartCounter()
     m33_hw->demcr |= M33_DEMCR_TRCENA_BITS;
     m33_hw->dwt_ctrl |= M33_DWT_CTRL_CYCCNTENA_BITS;
 }
+
+#if FRENS_FLASH_STORE_TEST
+// Reads of flash (the store's slot) against PSRAM at the board's clock: n
+// reads of `size` bytes each at random places (aligned to the size) over
+// `span` bytes, the XIP cache cleaned and emptied first, the interrupts off,
+// from SRAM. Cycles for all of them.
+static uint32_t __not_in_flash_func(benchReads)(const uint8_t *base, uint32_t span, uint32_t size, uint32_t n,
+                                                 uint32_t *sink)
+{
+    uint32_t x = 0x12345678u, acc = 0;
+    const uint32_t mask = (span - 1) & ~(size - 1);
+    const uint32_t irq = save_and_disable_interrupts();
+    const uint32_t t0 = m33_hw->dwt_cyccnt;
+    for (uint32_t i = 0; i < n; i++)
+    {
+        x = x * 1664525u + 1013904223u;
+        const uint32_t *w = (const uint32_t *)(base + ((x >> 3) & mask));
+        for (uint32_t k = 0; k < size / 4; k++)
+            acc += w[k];
+    }
+    const uint32_t t = m33_hw->dwt_cyccnt - t0;
+    restore_interrupts(irq);
+    *sink += acc;
+    return t;
+}
+
+static void benchmarkReads()
+{
+    const uint32_t span = 2u << 20, n = 50000;
+    const uint8_t *flashBase =
+        FlashStore::room() >= span ? FlashStore::base() : (const uint8_t *)(XIP_BASE + 0x100000);
+    uint8_t *psram = Frens::isPsramEnabled() ? (uint8_t *)Frens::f_malloc(span) : nullptr;
+    uint32_t sink = 0;
+    printf("Reads at %lu MHz, %lu at random over 2 MB (SRAM: 32 KB), cycles per read:\n",
+           (unsigned long)(clock_get_hz(clk_sys) / 1000000), (unsigned long)n);
+    static const uint32_t sizes[] = {4, 32, 256};
+    for (uint32_t size : sizes)
+    {
+        uint32_t c[3];
+        const uint8_t *bases[3] = {arena, flashBase, psram};
+        const uint32_t spans[3] = {sizeof(arena), span, span};
+        for (int t = 0; t < 3; t++)
+        {
+            c[t] = 0;
+            if (!bases[t])
+                continue;
+            xip_cache_clean_all();
+            xip_cache_invalidate_all();
+            c[t] = benchReads(bases[t], spans[t], size, n, &sink);
+        }
+        printf("  %3lu bytes: SRAM %5lu.%02lu  flash %5lu.%02lu  PSRAM %5lu.%02lu\n", (unsigned long)size,
+               (unsigned long)(c[0] / n), (unsigned long)(c[0] % n * 100 / n), (unsigned long)(c[1] / n),
+               (unsigned long)(c[1] % n * 100 / n), (unsigned long)(c[2] / n), (unsigned long)(c[2] % n * 100 / n));
+    }
+    printf("  (sum %08lx)\n", (unsigned long)sink);
+    if (psram)
+        Frens::f_free(psram);
+}
+#endif
 
 // A window of 300 game frames. Its frame rates are measured against the
 // clock: the game frames run, the pictures drawn and the frames the display
@@ -1579,7 +1899,8 @@ static void processPerFrame()
         waitSound(); // core1 idle: Reset Game resets the sound board from here
         audioPending = false;
         g_settings_visibility =
-            (state == State::Game && navailable > 1) ? g_settings_visibility_tm_quit : g_settings_visibility_tm;
+            (state == State::Game && (navailable > 1 || !allProbed)) ? g_settings_visibility_tm_quit
+                                                                      : g_settings_visibility_tm;
         int rval = showSettingsMenu(true);
 
         // menu.cpp saves only down the SAVE path; `settings` only ever holds
@@ -1603,8 +1924,13 @@ static void processPerFrame()
             dipsChanged = false;
             if (newDips)
                 s16_set_dips(dipPorts);
-            if (rval == 3 && navailable > 1) // Quit game: back to the set menu
-                enterChooser();
+            if (rval == 3 && (navailable > 1 || !allProbed)) // Quit game: back to the set menu
+            {
+                if (!allProbed)
+                    probeSets(); // started after its copy: the list is made now
+                if (navailable > 1)
+                    enterChooser();
+            }
             else if (rval == 5 || newDips) // Reset Game, or the DIP switches changed
             {
                 s16_reset();
@@ -1791,9 +2117,36 @@ int main()
     soundOnCore1 = true;
     printf("Sound board on core1\n");
 
-    printf("PSRAM: %s\n", Frens::isPsramEnabled() ? "yes" : "no: the game cannot run");
-    probeSets();
-    enterSets();
+    printf("PSRAM: %s\n", Frens::isPsramEnabled()
+                               ? (FlashStore::usePsram() ? "yes" : "yes, not used (FRENS_FLASH_STORE_TEST)")
+                               : "no: the games run from flash");
+    FlashStore::open();
+#if S16_FRAME_STATS && FRENS_FLASH_STORE_TEST
+    benchmarkReads();
+#endif
+    startedAfterCopy = FlashStore::takeRestartStart();
+    if (startedAfterCopy >= S16_SET_COUNT)
+        startedAfterCopy = -1;
+    const int copied = startedAfterCopy >= 0 ? storeVariant(startedAfterCopy) : -1;
+    if (copied >= 0)
+    {
+        // the set just copied starts at once, from flash: the card is read
+        // for the others when the list is needed (enterSets, Quit game)
+        for (int s = 0; s < S16_SET_COUNT; s++)
+            available[s] = -1;
+        available[startedAfterCopy] = copied;
+        navailable = 1;
+        flashRoomKB = FlashStore::room() / 1024;
+        startSet(startedAfterCopy);
+    }
+    else
+    {
+        probeSets();
+        if (startedAfterCopy >= 0 && available[startedAfterCopy] >= 0)
+            startSet(startedAfterCopy);
+        else
+            enterSets();
+    }
 
     paceFrame(true);
     lastFrameUs = Frens::time_us();
