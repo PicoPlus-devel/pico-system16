@@ -52,11 +52,13 @@
  *   --scale N      window size, N times the picture (default 3)
  *   --mute         no sound output; paced on a timer
  * The keys are those of a USB keyboard on the board, mapped as on the board
- * (s16_input.c): arrows joystick, X attack, Z jump, C or V attack too, A
- * coin (when released), S start; also MAME's 5 coin, 1 start, 2 two player
- * start. A+S resets the game (the board opens its settings menu). Space
- * pauses, N steps a frame while paused, Tab (held) fast-forwards, F12 dumps
- * the frame on screen, Esc quits.
+ * (s16_input.c, a keyboard plays as a NES pad): arrows joystick, Z button 1
+ * (Golden Axe: attack), X button 2 (jump), C or V button 3 (magic; Altered
+ * Beast swaps 2 and 3: X jumps, C or V kicks), A coin (when released), S
+ * start; also MAME's 5 coin, 1 start, 2 two player start.
+ * A+S resets the game (the board opens its settings menu). Space pauses, N
+ * steps a frame while paused, Tab (held) fast-forwards, F12 dumps the frame
+ * on screen, Esc quits.
  *
  * From pico-salamander's sal_host.c.
  */
@@ -715,6 +717,7 @@ int main(int argc, char **argv)
     s16_pads_reset(&pads);
     pads.wait_release = 0;
     pads.xy_b3 = 1;
+    pads.jump_b3 = set == S16_SET_ALTBEAST;
     profiling = profile_path != NULL && profile_from == 0;
     uint32_t pad = 0; /* live: the keyboard */
     int quit = 0;
@@ -722,7 +725,7 @@ int main(int argc, char **argv)
     for (int f = 0; f < frames && !quit; f++)
     {
         int settings = 0, fps = 0;
-        uint32_t in = s16_pads_map(&pads, pad, 0, 0, &settings, &fps);
+        uint32_t in = s16_pads_map(&pads, pad, 0, s16_pads_roles(pad, 0), 0, 0, &settings, &fps);
         if (settings)
         {
             printf("frame %d: SELECT+START: reset\n", f);
@@ -781,6 +784,7 @@ int main(int argc, char **argv)
             s16_sound_reset();
             set = other;
             si = &s16_sets[set];
+            pads.jump_b3 = set == S16_SET_ALTBEAST;
             printf("frame %d: switched to %s (%s)\n", f, si->title, si->variant_set[ov]);
         }
         double ta = now_s();

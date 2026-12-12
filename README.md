@@ -235,9 +235,10 @@ On the Fruit Jam with the [Touch Deck](#fruit-jam-touch-deck) (HW_CONFIG 19), th
 
 | Controller | What works |
 | --- | --- |
-| USB gamepad (XInput, DualShock 4 / DualSense, generic HID, 8BitDo) | Everything. Buttons are read by position; see [In-game controls](#in-game-controls). |
-| USB keyboard | Everything: the arrow keys move, **X** is button 1, **Z** button 2, **C** or **V** button 3, **S** is Start and **A** is Coin. In the menus, Enter selects and Esc goes back. |
-| NES or SNES controller on the GPIO port | Everything. A NES controller has no button 3. |
+| USB gamepad (XInput, DualShock 4 / DualSense, generic HID, 8BitDo) | Everything. The *Button Layout* setting chooses the buttons; see [In-game controls](#in-game-controls). |
+| USB keyboard | Everything: the arrow keys move, **Z** is button 1, **X** button 2, **C** or **V** button 3 (Altered Beast: **X** jumps, **C** or **V** kicks), **S** is Start and **A** is Coin. In the menus, Enter selects and Esc goes back. |
+| SNES controller on the GPIO port | Everything. |
+| NES controller (USB or GPIO port) | Playable with two of the three buttons: **B** is button 1 and **A** button 2 (Altered Beast: **B** punches and **A** jumps). Button 3 (Golden Axe: magic; Altered Beast: the kick) is not available. |
 | Wii Classic / SNES-Classic-mini pad (I2C port) | Everything, with the same button labels as the SNES controller. Player 1 only. |
 
 Two players play together, each with a controller. The first USB controller or keyboard, the controller on the first GPIO port and the Wii Classic controller are combined into player 1; the second USB controller and the controller on the second GPIO port into player 2.
@@ -248,23 +249,30 @@ Two players play together, each with a controller. The first USB controller or k
 
 The System 16B cabinet has an eight-way joystick and up to three buttons for each player; what a button does differs per game. SDI has a trackball for its aim and one button.
 
+On a NES controller, **B** is button 1 and **A** button 2. On a controller with four face buttons (SNES, Xbox, PlayStation, Wii Classic), the *Button Layout* setting in the settings menu chooses the buttons, as in pico-infonesPlus. **NES**, the default, uses them as a NES controller: the bottom button is button 1, the right one button 2 and the left one button 3. **SNES** uses them as SNES games do: the left button is button 1, the bottom one button 2 and the right one button 3, so that in Golden Axe they attack, jump and use magic. Altered Beast jumps with button 3 and kicks with button 2; there the two are swapped, so that it jumps with the same button as the other games. All arcade games share the setting.
+
+| Action | NES controller | Button Layout SNES | Button Layout NES | Keyboard |
+| --- | --- | --- | --- | --- |
+| Button 1 (Golden Axe: attack; Altered Beast: punch; SDI: fire) | B | Y | B | Z |
+| Button 2 (Golden Axe: jump; Altered Beast: button 3, jump; SDI: hold to aim) | A | B | A | X |
+| Button 3 (Golden Axe: magic; Altered Beast: button 2, kick) | - | A or X | Y or X | C or V |
+
+The two layout columns name the buttons as on a SNES controller. On an Xbox pad, SNES Y, B, A and X are X, A, B and Y; on a PlayStation pad they are Square, Cross, Circle and Triangle.
+
 | Action | SNES / Wii Classic | Xbox pad | PlayStation pad | Keyboard |
 | --- | --- | --- | --- | --- |
 | Move | D-pad | D-pad | D-pad | Arrow keys |
-| Button 1 (SDI: fire) | A (right-hand face button) | B | Circle | X |
-| Button 2 (SDI: hold to aim) | B (bottom face button) | A | Cross | Z |
-| Button 3 | X or Y | Y or X | Triangle or Square | C or V |
 | 1 player start | Start | Menu | Options | S |
 | 2 player start | Start on the second controller | Menu on the second controller | Options on the second controller | - |
 | Insert a coin | Select (on release) | View | Share | A |
 | Frame rate display on/off | Start + A | Menu + B | Options + Circle | S + X |
 | Settings menu | Select + Start | View + Menu | Share + Options | A + S |
 
-In SDI the d-pad moves the ship, and while B is held it moves the aim (the trackball) instead, at about three pixels a frame.
+In SDI the d-pad moves the ship, and while button 2 is held it moves the aim (the trackball) instead, at about three pixels a frame.
 
-A coin is inserted when SELECT is released, and only when no other button was pressed while it was held, so opening the settings menu does not insert a coin. Each controller's SELECT feeds its own coin slot. While START is held, A switches the frame rate display (in the band above the picture) on or off. A has a rapid fire setting.
+A coin is inserted when SELECT is released, and only when no other button was pressed while it was held, so opening the settings menu does not insert a coin. Each controller's SELECT feeds its own coin slot. While START is held, A switches the frame rate display (in the band above the picture) on or off. Button 1 has a rapid fire setting, *Rapid Fire on B*, named after the NES controller's button.
 
-**SELECT + START** opens the settings menu while the game keeps its state. It offers the screen mode (with or without scanlines) and the scanline type, the frame rate display, audio on/off, rapid fire on A, the external audio output on boards that have one, the volume and the NeoPixel VU meter on the Fruit Jam, *Reset Game*, *Quit game* (with more than one game on the card), the controller test screen, [USB drive mode](#usb-drive-mode), BOOTSEL mode, the overscan fix for the menus and the [DIP switches](#dip-switches) of the game. When started from pico-bootLoader, it also offers *Return to boot loader*. Changes are only applied when **SAVE** is selected.
+**SELECT + START** opens the settings menu while the game keeps its state. It offers the screen mode (with or without scanlines) and the scanline type, the frame rate display, audio on/off, the button layout, rapid fire on B, the external audio output on boards that have one, the volume and the NeoPixel VU meter on the Fruit Jam, *Reset Game*, *Quit game* (with more than one game on the card), the controller test screen, [USB drive mode](#usb-drive-mode), BOOTSEL mode, the overscan fix for the menus and the [DIP switches](#dip-switches) of the game. When started from pico-bootLoader, it also offers *Return to boot loader*. Changes are only applied when **SAVE** is selected.
 
 ### DIP switches
 
