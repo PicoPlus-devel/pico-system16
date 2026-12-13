@@ -1,6 +1,6 @@
 # pico-system16
 
-An emulator of six arcade games of Sega's System 16B board, Golden Axe, Aurail, Altered Beast, Wonder Boy III: Monster Lair, Dynamite Dux and SDI (Sega, 1987-1990), for RP2350 boards with HDMI output.
+An emulator of six arcade games of Sega's System 16B board, Golden Axe, Aurail, Altered Beast, Wonder Boy III: Monster Lair, Dynamite Dux and SDI (Sega, 1987-1990), for RP2350 boards with HDMI output. Besides HDMI, LCD screens are supported, starting with the Fruit Jam Touch Deck.
 
 # General Info
 
