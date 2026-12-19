@@ -110,6 +110,17 @@ typedef struct
 static spr_t S16_RAM_DATA spr[128];
 static int nspr;
 
+/* How the frame's sprites are drawn, the picture being the same: in the
+ * list's order, or front to back, which leaves out what is hidden. That
+ * order costs more a pixel, but is far quicker with many zoomed sprites on
+ * top of each other, such as Altered Beast's clouds of smoke (14000 words
+ * of them a frame). Chosen by the words the zoomed sprites take, about. */
+#define FRONT_FIRST_WORDS 4000
+static int front_first;
+/* front to back: from this column to the right edge the line's sprites
+ * cover everything */
+static int spr_cov;
+
 /* The host harness's choice of what is drawn (--layers): bit 0 the text,
  * 1 the foreground, 2 the background, 3 the sprites. */
 int s16_video_mask = 15;
@@ -237,6 +248,7 @@ void S16_HOT(s16_render_begin)(void)
     const uint16_t *base = (const uint16_t *)m.part[S16_P_SPRITES];
     const uint32_t numbanks = m.part_size[S16_P_SPRITES] / 0x20000;
     nspr = 0;
+    int zoomed = 0;
     for (int s = 0; s < 128; s++)
     {
         const uint16_t *d = &m.sprram[s * 8];
@@ -268,7 +280,10 @@ void S16_HOT(s16_render_begin)(void)
         t->y = (int16_t)top;
         t->addr = d[3];
         t->zacc = 0;
+        if (t->hzoom)
+            zoomed += ((bottom < S16_H ? bottom : S16_H) - top) * (t->pitch < 0 ? -t->pitch : t->pitch);
     }
+    front_first = zoomed >= FRONT_FIRST_WORDS;
     m.stats.sprites_drawn = (uint32_t)nspr;
     text_rows_scan();
 }
@@ -378,6 +393,87 @@ static void S16_HOT(sprite_row)(const spr_t *t, uint16_t addr)
         add_span(lo, hi + 1);
 }
 
+/* The same for a frame drawn front to back: the sprites from the last of the
+ * list, which covers the others, to the first, a pixel only where none is
+ * yet, and no further than spr_cov. MAME's limit of 511 pixels a row lies
+ * beyond the right edge. */
+static void S16_HOT(sprite_row_front)(const spr_t *t, uint16_t addr)
+{
+    const uint16_t *data = t->data;
+    const uint32_t hzoom = t->hzoom;
+    const uint32_t colpri = t->colpri;
+    const int flip = t->flip;
+    const int cov = spr_cov;
+    const int x0 = t->xpos - 184; /* screen column */
+    uint32_t xacc = (4 * hzoom) & 0x3f;
+    int x = x0;
+    uint16_t a = flip ? (uint16_t)(addr + 1) : (uint16_t)(addr - 1);
+    while (x < cov)
+    {
+        const uint32_t w = flip ? data[--a] : data[++a];
+        /* the 4 pixels in drawing order, the first in the top nibble */
+        const uint32_t px = flip ? ((w & 0x000f) << 12) | ((w & 0x00f0) << 4) | ((w & 0x0f00) >> 4) | (w >> 12) : w;
+        if (xacc + 4 * hzoom < 0x40)
+        {
+            /* no pixel of the word is dropped by the zoom */
+            xacc += 4 * hzoom;
+            if (px != 0)
+            {
+                if ((unsigned)x <= S16_W - 4)
+                {
+                    uint16_t *o = &row_spr[x];
+#define S16_SPR(k)                                                                                                     \
+    {                                                                                                                  \
+        const uint32_t c = (px >> (12 - 4 * (k))) & 0xf;                                                                \
+        if (c != 0 && c != 15 && o[k] == 0xffff)                                                                       \
+            o[k] = (uint16_t)(colpri | c);                                                                             \
+    }
+                    S16_SPR(0); S16_SPR(1); S16_SPR(2); S16_SPR(3);
+#undef S16_SPR
+                }
+                else
+                {
+                    for (int k = 0; k < 4; k++)
+                    {
+                        const uint32_t c = (px >> (12 - 4 * k)) & 0xf;
+                        const unsigned kx = (unsigned)(x + k);
+                        if (kx < S16_W && c != 0 && c != 15 && row_spr[kx] == 0xffff)
+                            row_spr[kx] = (uint16_t)(colpri | c);
+                    }
+                }
+            }
+            x += 4;
+        }
+        else
+        {
+            for (int sh = 12; sh >= 0; sh -= 4)
+            {
+                xacc += hzoom;
+                if (xacc >= 0x40)
+                {
+                    xacc -= 0x40; /* dropped */
+                    continue;
+                }
+                const uint32_t c = (px >> sh) & 0xf;
+                if ((unsigned)x < S16_W && c != 0 && c != 15 && row_spr[x] == 0xffff)
+                    row_spr[x] = (uint16_t)(colpri | c);
+                x++;
+            }
+        }
+        if ((px & 0xf) == 15)
+            break;
+    }
+    const int xa = x0 < 0 ? 0 : x0, xb = x > S16_W ? S16_W : x;
+    if (xa < xb)
+    {
+        add_span(xa, xb);
+        int c = cov;
+        while (c > 0 && row_spr[c - 1] != 0xffff)
+            c--;
+        spr_cov = c;
+    }
+}
+
 /* The sprites' rows for screen line y, into row_spr (0xffff where none),
  * and the span they cover, [spr_x0, spr_x1): every sprite in the list
  * stepped to y (their rows above are passed, not drawn). */
@@ -387,9 +483,11 @@ static void S16_HOT(sprites_line)(int y)
     spr_x1 = 0;
     nspans = 0;
     spans_coarse = 0;
-    for (int i = 0; i < nspr; i++)
+    spr_cov = S16_W;
+    const int front = front_first;
+    for (int n = 0; n < nspr; n++)
     {
-        spr_t *t = &spr[i];
+        spr_t *t = &spr[front ? nspr - 1 - n : n];
         if (y < t->top || y >= t->bottom)
             continue;
         while (t->y <= y)
@@ -403,7 +501,12 @@ static void S16_HOT(sprites_line)(int y)
                 t->zacc &= 0x1f;
             }
             if (t->y == y)
-                sprite_row(t, t->addr);
+            {
+                if (front)
+                    sprite_row_front(t, t->addr);
+                else
+                    sprite_row(t, t->addr);
+            }
             t->y++;
         }
     }
