@@ -34,6 +34,7 @@ An emulator of six arcade games of Sega's System 16B board, Golden Axe, Aurail, 
 - A game that needs more flash than the board has is not offered. On a Raspberry Pi Pico 2 (4 MB of flash) these are Golden Axe and Aurail. See [Boards without PSRAM](https://github.com/PicoPlus-devel/pico-system16#boards-without-psram) in the readme.
 - The games also run from [pico-bootLoader](https://github.com/PicoPlus-devel/pico-bootLoader), including its attract mode.
 
+<a name="downloads___"></a>
 ## Downloads by configuration
 
 The ROM set installer for Windows: [updateAll.exe](https://github.com/PicoPlus-devel/pico-system16/releases/latest/download/updateAll.exe)
