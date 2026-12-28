@@ -16,6 +16,7 @@ void splashPage(MenuGfx::Splash &page)
         {nullptr, "@adafruit"},
     };
     page.picture = &splashPicture;
+    page.clip = &splashPictureClip;
     page.title = "Pico-Sys16";
     page.subtitle = "System 16B arcade games";
     page.credits = credits;
