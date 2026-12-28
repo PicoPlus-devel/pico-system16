@@ -301,12 +301,14 @@ static void setDir(int set, char *buf, size_t n)
 }
 
 // No SD card, or no complete ROM set: the folders, and what is missing.
+static const char NO_SETS_MORE[] = ", with USB drive mode";
 static void drawNoSetsScreen()
 {
     char buf[48];
     int row = 3;
 
-    ArcadeUi::page(PROGRAM, "SELECT+START settings, with USB drive mode");
+    ArcadeUi::page(PROGRAM);
+    ArcadeUi::settingsLine(NO_SETS_MORE);
     bool anyTooLarge = false;
     for (int s = 0; s < S16_SET_COUNT; s++)
         anyTooLarge |= tooLarge[s];
@@ -2071,12 +2073,15 @@ static void processPerFrame()
             enterSets();
             bordersValid = false;
         }
+        else
+            ArcadeUi::settingsLine();
         break;
     case State::NoSets:
 #if FRENS_ATTRACT_APP
         if (Frens::attractActive())
             Frens::attractNext(); // nothing to show
 #endif
+        ArcadeUi::settingsLine(NO_SETS_MORE);
         break;
     }
 
