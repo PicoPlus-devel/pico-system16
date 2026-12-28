@@ -9,7 +9,8 @@
  * menu.
  *
  * Like the other arcade games of this family there is no ROM browser:
- *   - menu() is never called; only the settings menu (SELECT + START) is used.
+ *   - menu() is never called; only the settings menu is used (SELECT + START, or SELECT alone
+ *     outside a game).
  *   - each game is read from its folder below /roms/arcade (GOLDNAXE,
  *     AURAIL, ...): MAME's zip, merged, or a split clone zip, as a zip or
  *     unzipped. With more than one on the card a menu at start-up offers
@@ -1928,7 +1929,9 @@ static void processPerFrame()
     const uint32_t in = s16_pads_map(&pads, p1, p2, g1, g2, settings.flags.rapidFireOnB, &settingsCombo, &fpsToggle);
     if (fpsToggle)
         settings.flags.displayFrameRate = !settings.flags.displayFrameRate;
-    if (settingsCombo)
+    // Outside a game SELECT pressed and let go alone, a coin in a game, opens
+    // the settings menu too: as in the other emulators' lists
+    if (settingsCombo || (state != State::Game && (in & (S16_IN_COIN1 | S16_IN_COIN2))))
         showSettings = true;
 
     if (showSettings)

@@ -17,7 +17,7 @@ An emulator of six arcade games of Sega's System 16B board, Golden Axe, Aurail, 
 
 ## v0.3
 
-- **Game list.** The list of games has a new look, with larger titles, a frame around the selected game and the number of games. Its functions and buttons are the same.
+- **Game list.** The list of games has a new look, with larger titles, a frame around the selected game and the number of games. A or Start starts a game, and Select now opens the settings, as in the other emulators. During a game, Select+Start still opens them. The screen shows the buttons with the names on your controller, such as O on a DualShock 4.
 - **Settings.** The settings open in a panel, and the game stays visible behind it. The DIP switches of the game have a group of their own. The controller test and USB drive mode have a new look as well, and *System info* shows the version, the board and the free space.
 - **Themes.** Choose Dark, Light or NES grey with *Theme* in the settings menu.
 - **Splash screen.** A new splash screen, with a short 8-bit tune and a small firework. *Startup tune* in the settings menu turns it off.
