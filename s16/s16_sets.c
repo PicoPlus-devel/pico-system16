@@ -186,7 +186,7 @@ static const s16_romfile_t files_sdi[] = {
     {"10921.b11", 0x7788f55d, 0x10000, S16_R_TILES, 0x20000, 0x00000, V1},
 }; /* 24 files */
 
-#define DIP_HELP(text) text ". Saving restarts game"
+#define DIP_HELP(text) text ". Restarts the game"
 #define DIP(label, text, port, mask, names, values) {label, DIP_HELP(text), port, mask, N(values), names, values}
 
 /* SEGA_COINAGE_LOC: coin A in the low nibble, coin B in the high one */
